@@ -266,7 +266,7 @@ class Extractor(object):
         if len(t) > MAX_CHARS:
             t = t[:MAX_CHARS]
         if not t.strip("\f \n\r\t　"):
-            return 2, ""
+            return 2, "\f" * t.count("\f")        # 沒有文字，但頁與頁之間的分頁符留著：記下頁數，原件才能逐頁看
         return 1, t
 
     def extract_pdf(self, path):

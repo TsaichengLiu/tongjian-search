@@ -4,6 +4,7 @@
 //   tjhelper thumb <path> <out.jpg> [size]   用 QuickLook 生成縮略圖
 //   tjhelper render <file.pdf> <page> [width]   把 PDF 的一頁渲染成 JPEG，寫到標準輸出（原件逐頁預覽用）
 //   tjhelper page <file.pdf> <page> [width]   以上兩者一次給出：「JPEG 字節數\n」＋JPEG＋JSON（原件逐頁預覽用）
+//   tjhelper count <file.pdf>     頁數（只讀目錄，不碰頁面內容；無文字層的 PDF 預覽時補記頁數用）
 //   tjhelper boxes <file.pdf> <page>   這一頁文字層的逐字位置 → JSON {"s": 本頁文字, "b": [[x,y,w,h] 或 0, …]}
 //                                       （按 UTF-16 單位一一對應；坐標以渲染圖左上角為原點、萬分之一為單位，已計入頁面旋轉）
 //   tjhelper watch <dir>...       用 FSEvents 監聽變化，每條輸出「flags\tpath\0」；stdin 關閉即退出
@@ -115,6 +116,10 @@ case "render":
     if doc.isEncrypted && !doc.unlockWithPassword("") { fail("PDF 已加密") }
     guard let page = doc.page(at: pno) else { fail("頁碼超出範圍", 3) }
     FileHandle.standardOutput.write(renderJPEG(page, width))
+case "count":
+    guard let doc = CGPDFDocument(url as CFURL) else { fail("無法打開 PDF") }
+    if doc.isEncrypted && !doc.unlockWithPassword("") { fail("PDF 已加密") }
+    print(doc.numberOfPages)
 case "boxes":
     guard args.count >= 4, let pno = Int(args[3]) else { fail("usage: tjhelper boxes <file.pdf> <page>", 2) }
     guard let doc = PDFDocument(url: url) else { fail("無法打開 PDF") }

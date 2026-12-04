@@ -1196,8 +1196,9 @@ class Library(object):
                       (len(text), pages, EXTRACTOR_VERSION, _now(), fid))
         else:
             c.execute("DELETE FROM content WHERE id=?", (fid,))
-            c.execute("UPDATE files SET status=?, err=?, chars=0, pages=0, xver=?, indexed=? WHERE id=?",
-                      (status, text if status == 3 else None, EXTRACTOR_VERSION, _now(), fid))
+            pages = text.count("\f") + 1 if status == 2 and text and "\f" in text else 0
+            c.execute("UPDATE files SET status=?, err=?, chars=0, pages=?, xver=?, indexed=? WHERE id=?",
+                      (status, text if status == 3 else None, pages, EXTRACTOR_VERSION, _now(), fid))
 
     def _delete_ids(self, c, ids):
         for i in range(0, len(ids), 500):
@@ -2316,6 +2317,27 @@ class Library(object):
             self.page_cache.put(key, data, len(data))
             return data
 
+    def _pdf_pages(self, r):
+        """沒有文字層（或過大、抽取出錯）的 PDF 索引時沒記頁數：預覽時用輔助程序讀一下目錄補上，記進資料庫，只讀一次。
+        有文字的 PDF 頁數來自分頁符，不走這裡。"""
+        if not self.helper:
+            return None
+        try:
+            pr = subprocess.run([self.helper, "count", r["path"]], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=20)
+            n = int(pr.stdout.strip() or 0) if pr.returncode == 0 else 0
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            return None
+        if n > 0:
+            try:
+                c = self.conn()
+                c.execute("UPDATE files SET pages=? WHERE id=? AND mtime=? AND status=?",
+                          (n, r["id"], r["mtime"], r["status"]))
+                c.commit()
+            except sqlite3.OperationalError:       # 正在索引、資料庫忙：這次照樣用，下次再記
+                pass
+        return n or None
+
     def _page_seg(self, fid, page):
         """全文裡第 page 頁的起點（碼位）和文字。"""
         text = self.get_text(fid)
@@ -2836,6 +2858,8 @@ class Library(object):
         it["added"] = r["added"]
         it["tags"] = [t[0] for t in c.execute("SELECT tag_id FROM file_tags WHERE file_id=?", (fid,))]
         it["exists"] = os.path.exists(r["path"])
+        if r["kind"] == "pdf" and r["status"] != 1 and not r["pages"] and it["exists"]:
+            it["pages"] = self._pdf_pages(r) or 0
         text = self.get_text(fid) if r["status"] == 1 else None
         it["truncated"] = False
         spans = []
