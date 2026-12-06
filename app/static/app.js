@@ -618,6 +618,10 @@ function renderVariants() {
   bar.innerHTML = `<span class="vb-label">${S.mode === 'st' ? '簡繁互通' : '異體互通'}</span>${chips}`;
   bar.hidden = false;
 }
+// 「N 個文件」：結果裡有文件夾時分開說
+function countHtml(nd, nf) {
+  return nd && !nf ? `<b>${fmtNum(nd)}</b> 個文件夾` : (nd ? `<b>${fmtNum(nd)}</b> 個文件夾、` : '') + `<b>${fmtNum(nf)}</b> 個文件`;
+}
 function renderResHead() {
   const r = S.res, f = S.filter;
   let h = '';
@@ -627,7 +631,8 @@ function renderResHead() {
     if (d) h += `<span><b>${fmtNum(d.count)}</b> 組內容相同的文件${d.wasted ? ` · 刪去多餘的可騰出 <b>${fmtSize(d.wasted)}</b>` : ''}</span>`;
   } else if (r) {
     if (r.q) {
-      h += `<span><b>${fmtNum(r.items.length)}</b> 個文件`;
+      const nd = r.items.filter(it => it.kind === 'folder').length;
+      h += `<span>${countHtml(nd, r.items.length - nd)}`;
       if (r.merged) h += `<span class="dup-note" title="內容相同的文件已合併成一條，點「另有 N 個副本」展開">（另合併 ${fmtNum(r.merged)} 個副本）</span>`;
       if (r.hits) h += ` · 命中 <b>${fmtNum(r.hits)}</b> 處`;
       h += ` · ${r.took < 0.01 ? '<0.01' : r.took.toFixed(2)} 秒</span>`;
@@ -639,7 +644,7 @@ function renderResHead() {
       }
       if (r.regex) h += `<span class="re-note" title="整個檢索式（篩選詞以外）按正則表達式匹配；漢字仍按匹配方式互通">.* 正則</span>`;
     } else {
-      h += `<span><b>${fmtNum(r.total)}</b> 個文件${r.merged ? `<span class="dup-note">（本頁合併 ${fmtNum(r.merged)} 個副本）</span>` : ''}</span>`;
+      h += `<span>${countHtml(r.folders || 0, r.total - (r.folders || 0))}${r.merged ? `<span class="dup-note">（本頁合併 ${fmtNum(r.merged)} 個副本）</span>` : ''}</span>`;
     }
   }
   const chips = [];
@@ -1463,14 +1468,16 @@ async function renderDocView(body) {
     paper: null, model: null, stale: false, ro: null, t0: performance.now(), moved: false };
   if (S.docFocus && S.docFocus.id === pv.id) { dv.focus = S.docFocus; S.pendingPos = null; }
   S.docFocus = null;
-  body.innerHTML = `<div class="pgbar">
+  const fable = origFindable(pv);
+  body.innerHTML = `${fable ? findBarHtml() : ''}<div class="pgbar">
       <button class="icon-btn pg-z" data-act="dv-zout" title="縮小（−）">−</button>
       <span class="pg-zl" id="pg-zl"></span>
       <button class="icon-btn pg-z" data-act="dv-zin" title="放大（＋）">＋</button>
       <span class="vsep"></span><span class="oh" id="oh"></span>
-      <span class="pg-hint" id="dv-hint">正在排版……</span>
+      <span class="pg-hint" id="dv-hint">正在排版……</span>${fable ? '<span class="grow"></span>' + findBtnHtml() : ''}
     </div><div class="docv" id="docv" tabindex="0"></div>`;
   dv.box = $('#docv', body);
+  if (fable) { bindFind(); if (findActive() && !findReady()) runFind(); }
   let m = pv._doc;
   if (!m) {
     try { m = await api('docview?id=' + pv.id); } catch (err) {
@@ -1777,7 +1784,8 @@ function renderViewer(body, start) {
     t0: performance.now(), rehover: null };
   if (S.pdfFocus && S.pdfFocus.id === pv.id) { V.focus = S.pdfFocus; S.pendingPos = null; }
   S.pdfFocus = null;
-  body.innerHTML = `<div class="pgbar">
+  const fable = V.hasText && origFindable(pv);
+  body.innerHTML = `${fable ? findBarHtml() : ''}<div class="pgbar">
       <button class="icon-btn" data-act="pg-prev" title="上一頁（←）">${CHEV_L}</button>
       <span class="pg-pos">第 <input id="pg-no" type="text" inputmode="numeric" autocomplete="off" value="1"> / ${fmtNum(n)} 頁</span>
       <button class="icon-btn" data-act="pg-next" title="下一頁（→）">${I.chev}</button>
@@ -1786,7 +1794,7 @@ function renderViewer(body, start) {
       <span class="pg-zl" id="pg-zl"></span>
       <button class="icon-btn pg-z" data-act="pg-zin" title="放大（＋）">＋</button>
       <span class="vsep"></span><span class="oh" id="oh"></span>
-      <span class="pg-hint" id="pg-hint"></span>
+      <span class="pg-hint" id="pg-hint"></span>${fable ? '<span class="grow"></span>' + findBtnHtml() : ''}
     </div><div class="pdfv" id="pdfv" tabindex="0"><div class="pdfv-track"></div></div>`;
   V.box = $('#pdfv', body);
   V.track = V.box.firstChild;
@@ -1798,6 +1806,7 @@ function renderViewer(body, start) {
   renderOrigHitbar();
   bindViewer(V.box);
   syncPages();
+  if (fable) { bindFind(); if (findActive() && !findReady()) runFind(); }
   const v = V;
   V.ro = new ResizeObserver(() => { if (V === v && V.box.clientWidth) relayout(); });   // 拖動分隔條、縮放窗口
   V.ro.observe(V.box);
@@ -1958,10 +1967,11 @@ const spanIndexAt = (sp, s) => { const k = (sp || []).findIndex(x => x[1] > s); 
 function renderOrigHitbar() {
   const el = $('#oh'), st = V || DV;
   if (!el || !st) return;
-  const n = (st.spans || []).length;
+  const n = (st.spans || []).length, fa = findActive() && !!$('#findbar');
   el.innerHTML = n ? `<button class="icon-btn" data-act="oh-prev" title="上一處命中（⇧⌘G）">${I.up}</button>
-    <span class="oh-pos">${st.hitIdx != null && st.hitIdx >= 0 ? `第 <b>${st.hitIdx + 1}</b> / ` : ''}${fmtNum(n)} 處</span>
-    <button class="icon-btn" data-act="oh-next" title="下一處命中（⌘G）">${I.down}</button><span class="vsep"></span>` : '';
+    <span class="oh-pos">${fa ? '查找：' : ''}${st.hitIdx != null && st.hitIdx >= 0 ? `第 <b>${st.hitIdx + 1}</b> / ` : ''}${fmtNum(n)} 處</span>
+    <button class="icon-btn" data-act="oh-next" title="下一處命中（⌘G）">${I.down}</button><span class="vsep"></span>` :
+    fa ? `<span class="oh-pos oh-msg">${S.find.busy || !findReady() ? '查找中…' : S.find.res.error ? esc(S.find.res.error) : '本文件內沒有找到'}</span><span class="vsep"></span>` : '';
 }
 function origHit(d) {
   const st = V || DV, sp = st && st.spans;
@@ -1970,7 +1980,7 @@ function origHit(d) {
   if (V) focusOrig(sp[k][0], sp[k][1]); else docFocus(sp[k][0], sp[k][1]);
 }
 // 檢索詞變了：原件上的標註跟著換（PDF 只重畫視區附近的頁；Word 稍候重排並保持位置）
-function origHitsChanged() {
+function origHitsChanged(jump) {
   if (V) {
     V.spans = annotSpans();
     V.hitIdx = -1;
@@ -1978,6 +1988,7 @@ function origHitsChanged() {
     for (const pg of V.live.values()) if (pg.marks) drawMarks(pg);
     updHint();
     renderOrigHitbar();
+    if (jump && V.spans.length) origHit(1);
   }
   if (DV && DV.model) {
     const dv = DV;
@@ -1992,7 +2003,8 @@ function origHitsChanged() {
       dvZoom(dv.zi, true);
       dv.box.scrollTop = top;
       renderOrigHitbar();
-    }, 300);
+      if (jump && dv.spans.length) origHit(1);
+    }, jump ? 30 : 300);
   }
 }
 // 相鄰的逐字框合成行（橫排）或列（豎排）
@@ -2579,18 +2591,34 @@ function renderReader(body) {
     body.innerHTML = `<div class="pv-msg">${statusMsg(pv)}${pv.kind === 'pdf' && pv.exists ? `<br><button class="btn" data-tab-to="orig">${I.page}查看原件</button>` : ''}</div>`;
     return;
   }
-  body.innerHTML = `<div class="findbar" id="findbar"${S.find.open ? '' : ' hidden'}>${I.search}
+  body.innerHTML = `${findBarHtml()}<div class="hitbar" id="hitbar"></div><div class="reader" id="reader" style="--reader-size:${S.readerSize}px"></div>`;
+  bindFind();
+  paintReader();
+  if (findActive() && !findReady()) runFind();
+}
+// 本文件內查找條：全文和原件（PDF、Word）共用同一個查找詞和結果
+function findBarHtml() {
+  return `<div class="findbar" id="findbar"${S.find.open ? '' : ' hidden'}>${I.search}
     <input id="find-q" type="text" spellcheck="false" autocomplete="off" placeholder="${S.find.re ? '正則表達式 —— 漢字仍簡繁異體互通' : '在本文件內查找 —— 簡繁異體互通'}" value="${esc(S.find.q)}">
     <button class="find-re${S.find.re ? ' on' : ''}" data-act="find-re" title="正則表達式（只管本文件內查找）">.*</button>
     <button class="find-fz${S.find.fz && !S.find.re ? ' on' : ''}" data-act="find-fz" title="模糊查找：容許脫字、衍字、訛字（只管本文件內查找，與上方檢索框的「模糊」互不影響）">≈ 模糊</button>
     <select id="find-sim" title="相似度下限"${S.find.fz && !S.find.re ? '' : ' hidden'}>${['0.9', '0.8', '0.7', '0.6', '0.5'].map(v =>
       `<option value="${v}"${v === S.find.sim ? ' selected' : ''}>≥ ${Math.round(v * 100)}%</option>`).join('')}</select>
     <span class="find-mode" id="find-mode" title="匹配方式跟隨上方的精確／簡繁／異體"></span>
-    <button class="icon-btn" data-act="find-close" title="關閉查找（esc）">${I.x}</button></div>
-    <div class="hitbar" id="hitbar"></div><div class="reader" id="reader" style="--reader-size:${S.readerSize}px"></div>`;
-  bindFind();
-  paintReader();
-  if (findActive() && !findReady()) runFind();
+    <button class="icon-btn" data-act="find-close" title="關閉查找（esc）">${I.x}</button></div>`;
+}
+// 原件上能否查找：有文字層、能標註（PDF 不是掃描件；Word 按原文件排版）
+const origFindable = pv => canOrigPv(pv) && pv.text != null;
+const findBtnHtml = () => `<button class="icon-btn find-btn${S.find.open ? ' on' : ''}" data-act="find" title="在本文件內查找（⌘F）">${I.search}</button>`;
+// 查找結果變了：重畫當前視圖（全文或原件）；jump＝跳到第一處
+function findRepaint(jump) {
+  if (S.pvTab === 'orig' && (V || DV)) return origHitsChanged(jump);
+  remarkReader();
+}
+function findStatus() {
+  renderHitbar();
+  renderOrigHitbar();
+  $$('.pgbar .find-btn').forEach(b => b.classList.toggle('on', S.find.open));
 }
 function paintReader() {
   const pv = S.pv, reader = $('#reader');
@@ -2750,7 +2778,11 @@ function bindFind() {
   inp.addEventListener('input', e => { if (!comp && !e.isComposing) onFindInput(); });
   inp.addEventListener('keydown', e => {
     if (e.isComposing || comp) return;
-    if (e.key === 'Enter') { e.preventDefault(); gotoHit(S.hit + (e.shiftKey ? -1 : 1)); }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (S.pvTab === 'orig' && (V || DV)) origHit(e.shiftKey ? -1 : 1);
+      else gotoHit(S.hit + (e.shiftKey ? -1 : 1));
+    }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); }
   });
 }
@@ -2763,33 +2795,35 @@ async function runFind() {
   clearTimeout(findTimer);
   const pv = S.pv;
   if (!pv || pv.folder || pv.status !== 1) return;
-  if (!S.find.q.trim()) { S.find.res = null; S.find.busy = false; findSeq++; return remarkReader(); }
+  if (!S.find.q.trim()) { S.find.res = null; S.find.busy = false; findSeq++; findRepaint(false); return findStatus(); }
   const seq = ++findSeq, key = findKey();
   S.find.busy = true;
-  renderHitbar();
+  findStatus();
   try {
     const r = await api(`find?id=${pv.id}&q=${encodeURIComponent(S.find.q)}&mode=${S.mode}${findFzQS()}`);
     if (seq !== findSeq || !S.pv || S.pv.id !== pv.id) return;
     S.find.res = { id: pv.id, key, spans: r.spans, diffs: r.diffs, qchars: r.qchars, error: r.re_error };
     S.find.busy = false;
-    remarkReader();
+    findRepaint(true);
   } catch (e) {
-    if (seq === findSeq) { S.find.busy = false; renderHitbar(); }
+    if (seq === findSeq) { S.find.busy = false; findStatus(); }
     fail(e);
   }
 }
 function openFind() {
   const pv = S.pv;
   if (!pv || pv.folder || pv.status !== 1 || pv.text == null) return false;
-  if (S.pvTab !== 'text') { S.pvTab = S.pvTabPref = 'text'; renderPreviewBody(); }
+  // 在原件（PDF、Word）裡就地查找；原件不能標註（掃描件等）才轉到全文
+  const inOrig = S.pvTab === 'orig' && !!$('#findbar');
+  if (!inOrig && S.pvTab !== 'text') { S.pvTab = S.pvTabPref = 'text'; renderPreviewBody(); }
   S.find.open = true;
   const fb = $('#findbar');
   if (fb) fb.hidden = false;
   const inp = $('#find-q');
   if (inp) { inp.focus(); inp.select(); }
-  renderHitbar();
+  findStatus();
   if (S.find.q.trim() && !findReady()) runFind();
-  else if (S.find.q.trim()) paintReader();
+  else if (S.find.q.trim() && !inOrig) paintReader();
   return true;
 }
 function closeFind() {
@@ -2799,7 +2833,9 @@ function closeFind() {
   findSeq++;
   const fb = $('#findbar');
   if (fb) fb.hidden = true;
-  paintReader();
+  if (S.pvTab === 'orig' && (V || DV)) origHitsChanged(false);   // 回到主檢索詞的標註
+  else paintReader();
+  findStatus();
 }
 function curPage() {
   const m = S.hitEls[S.hit];
@@ -3140,6 +3176,7 @@ const kindExts = k => ((S.stats && S.stats.exts) || []).filter(e => e[1] === k).
 const extLabel = x => x ? x.toUpperCase() : '無擴展名';
 function typesLabel(f = S.filter, sep = ' · ') {
   const out = [];
+  if ((f.kinds || []).includes('folder')) out.push('文件夾');
   for (const k of KIND_ORDER) if ((f.kinds || []).includes(k)) {
     const xs = kindExts(k);
     out.push(xs.length <= 1 ? extLabel(xs[0] || k) : xs.slice(0, 2).map(extLabel).join('、') + ' 等');
@@ -3175,6 +3212,13 @@ function typesHtml(f, st) {
   let h = `<div class="side-sec types${any ? ' has-sel' : ''}"><div class="side-h"><span>類型</span>
     ${any ? `<button class="side-link" data-act="ext-clear" title="回到全部類型">清除</button>` : ''}
     <button class="icon-btn" data-act="ext-add" title="輸入擴展名篩選（可多個，如 caj nh）">${I.plus}</button></div>`;
+  // 文件夾：不是文件類型，但同樣可選、可與其他類型並用（只選它＝只列文件夾）
+  if (st.folders) {
+    const on = kinds.includes('folder');
+    h += `<div class="side-item type-row${on ? ' active' : ''}" data-act="kindrow" data-kind="folder" title="${on ? '點擊取消' : '只看文件夾，可與其他類型並用'}">
+      <span class="tbs"><span class="tb${on ? ' on' : ''}"><span class="badge k-folder tb-folder">${I.folder}文件夾</span></span></span>
+      <span class="count">${fmtNum(st.folders)}</span></div>`;
+  }
   for (const k of KIND_ORDER) {
     const list = byKind[k];
     if (!list) continue;

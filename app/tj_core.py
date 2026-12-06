@@ -1512,6 +1512,10 @@ class Library(object):
         exts = [x.strip().lstrip(".").lower() for x in (p.get("exts") or "").split(",")]
         exts = [("" if x == "-" else x) for x in exts if x][:120]
         kinds = [k for k in (p.get("kinds") or "").split(",") if k.isalpha()][:20]
+        if "folder" in kinds:                 # 「文件夾」不是文件類型：只選了它，就一個文件也不要
+            kinds = [k for k in kinds if k != "folder"]
+            if not kinds and not exts:
+                where.append("0")
         ors = []
         if kinds:
             ors.append("f.kind IN (%s)" % ",".join("?" * len(kinds)))
@@ -1821,6 +1825,10 @@ class Library(object):
         if gen:
             self.search_gen = gen
         rx = p.get("re") in ("1", 1, True, "true")
+        tkinds = [k for k in (p.get("kinds") or "").split(",") if k]
+        want_folders = "folder" in tkinds                                     # 類型裡選了「文件夾」
+        files_off = want_folders and len(tkinds) == 1 and not p.get("exts")   # 只選了文件夾
+        types_set = bool(tkinds or p.get("exts"))
         words, qf, bad = split_filters(q)
         qdesc = qf.pop("_desc", None)
         if qf:
@@ -1847,15 +1855,25 @@ class Library(object):
                 res["took"] = round(_now() - t0, 3)
                 return res
         if not groups:
-            order = {"name": "f.name COLLATE NOCASE ASC", "size": "f.size DESC",
-                     "mtime_asc": "f.mtime ASC"}.get(sort, "f.mtime DESC")
-            sql = "SELECT %s FROM files f %s ORDER BY %s LIMIT ?" % (
-                cols, ("WHERE " + " AND ".join(where)) if where else "", order)
-            rows = c.execute(sql, args + [limit + 1]).fetchall()
-            res["truncated"] = len(rows) > limit
-            res["items"] = self._merge_dups(c, [self._item(r) for r in rows[:limit]], res)
-            res["total"] = c.execute("SELECT COUNT(*) FROM files f %s" % (
-                ("WHERE " + " AND ".join(where)) if where else ""), args).fetchone()[0]
+            folders, ftotal = [], 0
+            if want_folders and not qf and not p.get("kind") and not p.get("tag") and \
+                    p.get("starred") not in ("1", 1, True, "true"):
+                folders, ftotal = self._list_folders(c, p, sort, limit)
+            rows, total = [], 0
+            if not files_off and len(folders) < limit:
+                order = {"name": "f.name COLLATE NOCASE ASC", "size": "f.size DESC",
+                         "mtime_asc": "f.mtime ASC"}.get(sort, "f.mtime DESC")
+                sql = "SELECT %s FROM files f %s ORDER BY %s LIMIT ?" % (
+                    cols, ("WHERE " + " AND ".join(where)) if where else "", order)
+                rows = c.execute(sql, args + [limit - len(folders) + 1]).fetchall()
+            if not files_off:
+                total = c.execute("SELECT COUNT(*) FROM files f %s" % (
+                    ("WHERE " + " AND ".join(where)) if where else ""), args).fetchone()[0]
+            res["truncated"] = len(folders) + len(rows) > limit or ftotal > len(folders)
+            res["items"] = folders + self._merge_dups(c, [self._item(r) for r in rows[:limit - len(folders)]], res)
+            res["total"] = ftotal + total
+            if ftotal:
+                res["folders"] = ftotal
             self._attach_tags(res["items"])
             res["took"] = round(_now() - t0, 3)
             return res
@@ -1899,7 +1917,7 @@ class Library(object):
                         it["sim"] = round(info["sim"], 3)
                     found[r["id"]] = it
         # ---- 文件夾名
-        if scope in ("all", "name") and not p.get("kind") and not p.get("kinds") and not p.get("exts") and \
+        if scope in ("all", "name") and (want_folders or not types_set) and not p.get("kind") and \
                 not p.get("tag") and not qf and \
                 p.get("starred") not in ("1", 1, True, "true"):
             for it in self._match_folders(c, p, Q, dcand):
@@ -2087,6 +2105,66 @@ class Library(object):
             if len(out) >= 300:
                 break
         return out
+
+    def _all_folder_stats(self):
+        """每個文件夾（連同子文件夾）的 [文件數, 總大小, 最近修改, 直屬子文件夾數]：一次 GROUP BY，再向上累加。"""
+        c = self.conn()
+        roots = set(r[0] for r in c.execute("SELECT path FROM roots"))
+        agg = {}
+        for d, n, sz, mt in c.execute("SELECT dir, COUNT(*), SUM(size), MAX(mtime) FROM files GROUP BY dir"):
+            p = d
+            while p and p not in roots:
+                a = agg.get(p)
+                if a is None:
+                    agg[p] = [n, sz or 0, mt or 0, 0]
+                else:
+                    a[0] += n
+                    a[1] += sz or 0
+                    a[2] = max(a[2], mt or 0)
+                q = os.path.dirname(p)
+                if q == p:
+                    break
+                p = q
+        for p in agg:
+            a = agg.get(os.path.dirname(p))
+            if a is not None:
+                a[3] += 1
+        return agg
+
+    def _list_folders(self, c, p, sort, limit):
+        """沒有檢索詞、類型選了「文件夾」：按篩選（資料庫、文件夾、範圍）列出文件夾 → (條目, 總數)。"""
+        agg = self.cached("folder_stats", self._all_folder_stats)
+        roots = [(r[0], r[1]) for r in c.execute("SELECT id, path FROM roots")]
+        fdir = p["dir"].rstrip("/") if p.get("dir") else None
+        froot = int(p["root"]) if p.get("root") else None
+        sids, sdirs = self.scope_set(p)
+        if sids and not sdirs:
+            return [], 0
+        rows = []
+        for path, a in agg.items():
+            if fdir and not path.startswith(fdir + "/"):
+                continue
+            if sdirs and not any(path.startswith(d + "/") for d in sdirs):
+                continue
+            rid = self.root_for(path, roots)
+            if rid is None or (froot and rid != froot):
+                continue
+            rows.append((path, rid, a))
+        key = self.coll.key
+        if sort == "name":
+            rows.sort(key=lambda x: key(os.path.basename(x[0])))
+        elif sort == "size":
+            rows.sort(key=lambda x: -x[2][1])
+        elif sort == "mtime_asc":
+            rows.sort(key=lambda x: x[2][2])
+        else:
+            rows.sort(key=lambda x: -x[2][2])
+        out = [{"id": self.folder_id(path), "folder": True, "kind": "folder", "ext": "",
+                "name": os.path.basename(path), "dir": os.path.dirname(path), "path": path, "root": rid,
+                "subs": a[3], "count": a[0], "size": a[1], "mtime": a[2], "starred": False, "status": 0,
+                "pages": 0, "chars": 0, "note": False, "hits": 0, "score": 0}
+               for path, rid, a in rows[:limit]]
+        return out, len(rows)
 
     TREE_BUDGET = 1200        # 文件夾預覽一次帶回的文件數上限；更深的文件夾展開時再載入
 
@@ -3052,7 +3130,8 @@ class Library(object):
         exts = [[r[0] or "", r[1] or "other", r[2]] for r in c.execute(
             "SELECT ext, MIN(kind), COUNT(*) AS n FROM files GROUP BY ext ORDER BY n DESC, ext")]
         return {"kinds": kinds, "files": tot[0] or 0, "texts": tot[1] or 0, "notext": tot[2] or 0,
-                "starred": tot[3] or 0, "chars": tot[4] or 0, "exts": exts}
+                "starred": tot[3] or 0, "chars": tot[4] or 0, "exts": exts,
+                "folders": len(self.cached("folder_stats", self._all_folder_stats))}
 
     def dirs(self, rid):
         """側欄文件夾樹：按路徑各段的自然序排好，前端按出現順序建樹即可。"""

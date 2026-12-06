@@ -631,6 +631,8 @@ mark, .h1, .h2 { color: inherit; border-radius: 2px; }
 .oh { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: var(--text-2); white-space: nowrap; }
 .oh:empty { display: none; }
 .oh .oh-pos { padding: 0 3px; font-variant-numeric: tabular-nums; }
+.oh .oh-msg { color: var(--text-3); }
+.pgbar .find-btn { flex: none; }
 .dpaper .dpic { display: inline-block; vertical-align: middle; margin: 0 2px; padding: 0 6px; height: 1.4em; line-height: 1.4em;
   border: 1px dashed #b9b2a5; border-radius: 3px; color: #9a9384; font-size: .8em; }
 .dpaper .dpic::after { content: "圖"; }
@@ -779,6 +781,8 @@ mark, .h1, .h2 { color: inherit; border-radius: 2px; }
 /* 文件夾 */
 .badge.k-folder { background: #c4912e; display: inline-grid; place-items: center; }
 .badge.k-folder svg { width: 13px; height: 13px; stroke: #fff; stroke-width: 2; }
+.tb .badge.tb-folder { display: inline-flex; align-items: center; gap: 3px; padding: 0 6px 0 4px; font-size: 10px; letter-spacing: .02em; }
+.tb .badge.tb-folder svg { width: 11px; height: 11px; }
 .pv-title .badge.k-folder svg { width: 13px; height: 13px; }
 .it-hits.it-count { color: var(--text-2); background: var(--line); font-weight: 500; }
 .back-link { border: 0; background: none; color: var(--accent); padding: 0 0 8px; font-size: 12.5px; margin-left: -1px; }
