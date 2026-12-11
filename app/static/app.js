@@ -74,7 +74,8 @@ async function api(path, body) {
 }
 const rawUrl = (id, hash = '') => `/raw/${id}?t=${encodeURIComponent(S.token)}${hash}`;
 const thumbUrl = id => `/thumb/${id}?t=${encodeURIComponent(S.token)}`;
-const fzQS = () => (S.regex ? '&re=1' : S.fuzzy ? `&fuzzy=1&sim=${S.fzSim}` : '');
+const fbFuzzy = () => (S.res && S.res.fuzzy_fallback && S.res.q === S.q.trim() ? S.res.fuzzy : null);
+const fzQS = () => (S.regex ? '&re=1' : S.fuzzy ? `&fuzzy=1&sim=${S.fzSim}` : fbFuzzy() ? `&fuzzy=1&sim=${fbFuzzy()}` : '');
 // 幾乎沒有文字層（多為掃描件）：至少 20 頁、平均每頁不到 20 個字符。與後台的 NEAR_EMPTY_SQL 一致
 const nearEmpty = it => it.kind === 'pdf' && (it.status === 2 ||
   (it.status === 1 && (it.pages || 0) >= 20 && (it.chars || 0) < it.pages * 20));
@@ -127,6 +128,16 @@ function relDir(it) {
   if (!r) return it.dir;
   const rel = it.dir.slice(r.path.length).replace(/^\//, '');
   return [r.name].concat(rel ? rel.split('/') : []).join(' › ');
+}
+function relDirHtml(it) {
+  const r = rootOf(it.root);
+  if (!r || !it.dir_hits || !it.dir_hits.length) return esc(relDir(it));
+  const hits = new Set(it.dir_hits), rel = it.dir.slice(r.path.length).replace(/^\//, '');
+  let p = r.path.replace(/\/$/, '');
+  return [esc(r.name)].concat((rel ? rel.split('/') : []).map(x => {
+    p += '/' + x;
+    return hits.has(p) ? `<span class="h1" title="檢索詞在這個文件夾的名稱裡">${esc(x)}</span>` : esc(x);
+  })).join(' › ');
 }
 function exNorm(ch) {
   const c = ch.codePointAt(0);
@@ -640,7 +651,8 @@ function renderResHead() {
         const ft = r.fuzzy_terms || [];
         const tip = ft.length ? '模糊匹配（空白、標點不計）：\n' + ft.map(t => `「${t.term}」${t.chars} 字，最多可差 ${t.errors} 字`).join('\n')
           : '檢索詞都不足 3 字（或相似度設得太高），按原方式匹配';
-        h += `<span class="fz-note" title="${esc(tip)}">≈ ${ft.length ? '模糊 ≥ ' + Math.round(r.fuzzy * 100) + '%' : '詞太短，未模糊'}</span>`;
+        h += r.fuzzy_fallback ? `<span class="fz-note" title="${esc('沒有完全相符的結果，可能是打錯了字，自動改用模糊匹配。\n' + tip)}">沒有完全相符的 · 以下為模糊匹配 ≥ ${Math.round(r.fuzzy * 100)}%</span>`
+          : `<span class="fz-note" title="${esc(tip)}">≈ ${ft.length ? '模糊 ≥ ' + Math.round(r.fuzzy * 100) + '%' : '詞太短，未模糊'}</span>`;
       }
       if (r.regex) h += `<span class="re-note" title="整個檢索式（篩選詞以外）按正則表達式匹配；漢字仍按匹配方式互通">.* 正則</span>`;
     } else {
@@ -697,7 +709,7 @@ function itemHtml(it) {
       <div class="it-top"><span class="badge k-folder">${I.folder}</span>
       <div class="it-name" title="${esc(it.path)}">${it.name_segs ? segsHtml(it.name_segs) : esc(it.name)}</div>
       ${simBadge(it)}<span class="it-hits it-count" title="文件夾內的文件數">${fmtNum(it.count)} 個文件</span></div>
-      <div class="it-meta"><span class="it-path" title="${esc(it.dir)}">${esc(relDir(it))}</span>
+      <div class="it-meta"><span class="it-path" title="${esc(it.dir)}">${relDirHtml(it)}</span>
       ${it.subs ? `<span>${fmtNum(it.subs)} 個子文件夾</span><span class="sep">·</span>` : ''}
       <span>${fmtSize(it.size)}</span><span class="sep">·</span><span>${fmtDate(it.mtime)}</span></div></div>`;
   }
@@ -710,7 +722,7 @@ function itemHtml(it) {
     ${nd ? `<button class="dup-chip${dopen ? ' open' : ''}" data-dups="${it.id}" title="${it.dup_kind === 't' ? '抽出的文字完全相同' : '文件逐字節相同（快速比對）'}，點擊${dopen ? '收起' : '展開'}">另有 ${nd} 個副本${I.chev}</button>` : ''}
     ${it.starred ? `<span class="it-star" title="已收藏">${I.starFill}</span>` : ''}
     ${simBadge(it)}${it.hits ? `<span class="it-hits" data-kwic="${it.id}" title="全文命中：點擊列出每一處的上下文">${fmtNum(it.hits)}${it.capped ? '+' : ''}</span>` : ''}</div>
-    <div class="it-meta"><span class="it-path" title="${esc(it.dir)}">${esc(relDir(it))}</span>
+    <div class="it-meta"><span class="it-path" title="${esc(it.dir)}">${relDirHtml(it)}</span>
     ${tags.length ? `<span class="it-tags">${tags.map(t => `<span class="tag-dot" title="${esc(t.name)}" style="background:${esc(t.color)}"></span>`).join('')}</span>` : ''}
     <span>${fmtSize(it.size)}</span><span class="sep">·</span><span>${fmtDate(it.mtime)}</span></div>`;
   if (S.kwicOpen === it.id && !it.dupOf) h += kwicHtml(it);
@@ -3083,7 +3095,7 @@ $('#sort').onchange = e => { S.sort = e.target.value; api('settings', { sort: S.
 // 不彈窗：工具欄 ? 下的面板，分「基本／篩選／正則」三欄；點例子即填入檢索框試一試，面板不關，可接著改。
 const SYN = {
   basic: { label: '基本', rows: [
-    ['萬曆 張居正', '空格：同時包含'],
+    ['萬曆 張居正', '空格：同時包含。每個詞在文件名、所在文件夾名或全文裡出現即可'],
     ['後金 | 建州', '<code>|</code> 或 <code>OR</code>：包含任一個'],
     ['萬曆 -天啟', '<code>-</code> 或 <code>!</code>：排除包含該詞的文件'],
     ['"Grand Secretary"', '引號：含空格的短語當作一個詞；引號裡的 <code>*</code> <code>?</code> 按字面'],
@@ -3532,7 +3544,7 @@ function showHelp() {
   dialog({
     title: '使用說明', wide: true,
     body: `<table class="syntax">
-      <tr><td>萬曆 張居正</td><td>空格分隔：同時包含兩個詞</td></tr>
+      <tr><td>萬曆 張居正</td><td>空格分隔：同時包含兩個詞（各自在文件名、所在文件夾名或全文裡出現即可）</td></tr>
       <tr><td>後金 | 建州</td><td><code>|</code>：包含任一個詞</td></tr>
       <tr><td>萬曆 -天啟</td><td>減號（或 <code>!</code>）：排除包含該詞的文件</td></tr>
       <tr><td>"Grand Secretary"</td><td>引號：把含空格的西文短語當作一個詞</td></tr>

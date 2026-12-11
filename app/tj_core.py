@@ -397,7 +397,7 @@ def u16_mapper(text):
 
 class Query(object):
     """編譯好的檢索式：正向組（每組若干匹配器：正則或模糊詞）、排除組、高亮用的字集。"""
-    __slots__ = ("groups", "level", "fz", "pos", "neg", "fuzzy", "qset", "qlev", "lmap")
+    __slots__ = ("groups", "level", "fz", "pos", "neg", "fuzzy", "qset", "qlev", "lmap", "pgroups")
 
 
 class LRU(object):
@@ -463,6 +463,7 @@ class NameIndex(object):
         self.version = 1
         self.built = 0
         self.f_blob, self.f_starts, self.f_ids = "\n", [], []
+        self.f_dirs, self.f_dirset = [], frozenset()      # 與 f_ids 對應的所在文件夾（字符串共用）
         self.d_blob, self.d_starts, self.d_paths = "\n", [], []
         self.z_fblob, self.z_fstarts, self.z_dblob, self.z_dstarts = "\n", [], "\n", []
         self.z_built = 0
@@ -489,11 +490,11 @@ class NameIndex(object):
             tab = dict(self.lib.norm.tables["full"])
             tab.update(WS_DELETE)
             c = self.lib.open_db()
-            ids, parts, dirs = [], [], set()
+            ids, parts, fdirs, dirs = [], [], [], {}
             for fid, name, d in c.execute("SELECT id, name, dir FROM files"):
                 ids.append(fid)
                 parts.append(name.translate(tab))
-                dirs.add(d)
+                fdirs.append(dirs.setdefault(d, d))
             rootset = set(r[0] for r in c.execute("SELECT path FROM roots"))
             c.close()
             alld = set()
@@ -508,6 +509,7 @@ class NameIndex(object):
             dpaths = sorted(alld)
             self.f_blob, self.f_starts = self._join(parts)
             self.f_ids = ids
+            self.f_dirs, self.f_dirset = fdirs, frozenset(dirs)
             self.d_blob, self.d_starts = self._join([os.path.basename(p).translate(tab) for p in dpaths])
             self.d_paths = dpaths
             self.keytab = tab
@@ -553,42 +555,63 @@ class NameIndex(object):
             i = blob.find(key, nxt)
         return out
 
+    def snapshot(self):
+        """(文件 id 列表, 對應的所在文件夾列表, 有文件的文件夾集合)：同一次構建的一份快照。"""
+        self.ensure()
+        with self.lock:
+            return self.f_ids, self.f_dirs, self.f_dirset
+
     def candidates(self, groups, fuzzy=None):
-        """返回 (文件 id 集合, 文件夾路徑集合)；檢索詞無法預篩時返回 None（退回逐條匹配）。
+        """返回 (文件 id 集合, 文件夾路徑集合)：名稱裡含全部正向組的候選；無法預篩時返回 None（退回逐條匹配）。"""
+        r = self.group_candidates([g for g in groups if not g["neg"]], fuzzy)
+        if r is None:
+            return None
+        per, ids = r[0], r[1]
+        fs = ds = None
+        for fks, dps in per:
+            fs = fks if fs is None else fs & fks
+            ds = dps if ds is None else ds & dps
+        return (None if fs is None else set(ids[k] for k in fs)), ds
+
+    def group_candidates(self, groups, fuzzy=None):
+        """各組分別預篩：([(文件下標集合, 文件夾路徑集合)]（與 groups 一一對應）, 文件 id 列表, 所在文件夾列表)；
+        下標是後兩個列表裡的位置。檢索詞無法預篩時返回 None（退回逐條匹配）。
         fuzzy：{檢索詞: FuzzyTerm}，這些詞按鴿巢原理取「任一段原樣出現」的名稱為候選。"""
         self.ensure()
         zblobs = None
-        if fuzzy and any(a in fuzzy for g in groups if not g["neg"] for a in g["alts"]):
+        if fuzzy and any(a in fuzzy for g in groups for a in g["alts"]):
             zblobs = self.ensure_fuzzy()           # 取一份快照：空閒釋放不影響正在進行的檢索
-        fs = ds = None
+        with self.lock:
+            fb, fst, db, dst = self.f_blob, self.f_starts, self.d_blob, self.d_starts
+            ids, fdirs, dpaths, keytab = self.f_ids, self.f_dirs, self.d_paths, self.keytab
+        out = []
         for g in groups:
-            if g["neg"]:
-                continue
-            fids, dps = set(), set()
+            fks, dps = set(), set()
             for a in g["alts"]:
                 ft = fuzzy.get(a) if fuzzy else None
                 if is_wild(g, a):
                     runs = re.findall(r"[^\W_]+", re.sub(r"[*?]", " ", a))
                     if not runs:
                         return None
-                    keys = [max(runs, key=len).translate(self.keytab)]     # 最長的一段一定原樣出現在名稱裡
-                    blobs = (self.f_blob, self.f_starts, self.d_blob, self.d_starts)
+                    keys = [max(runs, key=len).translate(keytab)]     # 最長的一段一定原樣出現在名稱裡
+                    blobs = (fb, fst, db, dst)
                 elif ft is not None:
                     keys = [pc for _, pc in fz_pieces(ft.q.translate(self.lib.norm.content_map("full")), ft.maxd)]
                     blobs = zblobs
                 else:
                     if re.search(r"[0-9A-Za-z][\s\W_]+[0-9A-Za-z]", a.strip()):
-                        return None          # 含空格／標點的西文短語，正則允許間隔，不能用子串預篩
-                    keys = [a.translate(self.keytab)]
-                    blobs = (self.f_blob, self.f_starts, self.d_blob, self.d_starts)
+                        # 含空格／標點的西文短語（如 Self-Service）：正則允許間隔，取最長的一段字母數字預篩
+                        keys = [max(re.findall(r"[^\W_]+", a), key=len).translate(keytab)]
+                    else:
+                        keys = [a.translate(keytab)]
+                    blobs = (fb, fst, db, dst)
                 for key in keys:
                     if not key:
                         return None
-                    fids.update(self.f_ids[k] for k in self._find(blobs[0], blobs[1], key))
-                    dps.update(self.d_paths[k] for k in self._find(blobs[2], blobs[3], key))
-            fs = fids if fs is None else fs & fids
-            ds = dps if ds is None else ds & dps
-        return fs, ds
+                    fks.update(self._find(blobs[0], blobs[1], key))
+                    dps.update(dpaths[k] for k in self._find(blobs[2], blobs[3], key))
+            out.append((fks, dps))
+        return out, ids, fdirs
 
 
 class Watcher(object):
@@ -1672,6 +1695,7 @@ class Library(object):
             Q.level = level = level if level in Normalizer.LEVELS else "full"
             Q.fz, Q.fuzzy, Q.neg = None, {}, []
             Q.pos = [[self.regex_compile(q, level)]] if q else []
+            Q.pgroups = list(Q.groups)
             Q.qset, Q.qlev, Q.lmap = _AllChars(), None, self.norm.maps[level]
             return Q
         Q = Query()
@@ -1681,7 +1705,7 @@ class Library(object):
         Q.fuzzy = {}
         cross = self.setting("cross_punct") == "1"
         cmap = self.norm.content_map(level) if fz else None
-        Q.pos, Q.neg = [], []
+        Q.pos, Q.neg, Q.pgroups = [], [], []      # pgroups：與 pos 一一對應的組
         wild = False
         for g in Q.groups:
             ms = []
@@ -1703,6 +1727,8 @@ class Library(object):
                     ms.append(rx)
             if ms:
                 (Q.neg if g["neg"] else Q.pos).append(ms)
+                if not g["neg"]:
+                    Q.pgroups.append(g)
         ex = self.norm.maps["exact"]
         Q.qset = set(ex.get(ch, ch) for g in Q.groups if not g["neg"] for a in g["alts"] for ch in a)
         Q.lmap = self.norm.maps[level]
@@ -1812,7 +1838,24 @@ class Library(object):
                 "status": r["status"], "pages": r["pages"], "chars": r["chars"], "root": r["root_id"],
                 "note": bool(r["note"])}
 
+    FALLBACK_SIM = 0.8
+
     def search(self, p):
+        """檢索。一個結果也沒有、又不是模糊或正則時，按相似度 ≥ 80% 的模糊再查一次（多半是打錯了字），
+        結果標上 fuzzy_fallback。"""
+        res = self._search(p)
+        if res["items"] or not res.get("q") or res.get("fuzzy") or res.get("regex") or res.get("re_error") \
+                or res.get("superseded") or p.get("no_fallback") in ("1", 1, True, "true"):
+            return res
+        p2 = dict(p, fuzzy="1", sim=str(self.FALLBACK_SIM), budget=min(float(p.get("budget") or 6.0), 3.0))
+        r2 = self._search(p2)
+        if not r2["items"] or not r2.get("fuzzy_terms"):
+            return res
+        r2["fuzzy_fallback"] = True
+        r2["took"] = round(r2["took"] + res["took"], 3)
+        return r2
+
+    def _search(self, p):
         t0 = self.last_use = _now()
         q = (p.get("q") or "").strip()
         level = p.get("mode") if p.get("mode") in Normalizer.LEVELS else "full"
@@ -1895,10 +1938,24 @@ class Library(object):
             res["total"] = 0
             return res
         found = OrderedDict()
+        # 幾個詞時，每個詞在文件名、所在文件夾名、全文裡任一處出現即可（跨欄位的「且」），見 _cross_files
+        multi = len(Q.pos) >= 2 and not rx
+        per = None
+        if scope in ("all", "name") and not cross and not rx:
+            per = self.names.group_candidates(Q.pgroups, Q.fuzzy)
+        loc = None
+        if (multi or Q.neg) and scope in ("all", "name"):
+            loc = self._loc_matcher(c, Q, [d for _, d in per[0]] if per is not None else None)
         # ---- 文件名（先在常駐內存的歸一化名稱表裡預篩，再用正則覆核）
         dcand = None
         if scope in ("all", "name"):
-            cand = None if cross or rx else self.names.candidates(groups, Q.fuzzy)
+            cand = None
+            if per is not None:
+                fs = ds = None
+                for fks, dps in per[0]:
+                    fs = fks if fs is None else fs & fks
+                    ds = dps if ds is None else ds & dps
+                cand = (set(per[1][k] for k in fs), ds)
             if cand is None:
                 sql = "SELECT %s FROM files f %s" % (cols, ("WHERE " + " AND ".join(where)) if where else "")
                 rows = c.execute(sql, args)
@@ -1920,7 +1977,8 @@ class Library(object):
         if scope in ("all", "name") and (want_folders or not types_set) and not p.get("kind") and \
                 not p.get("tag") and not qf and \
                 p.get("starred") not in ("1", 1, True, "true"):
-            for it in self._match_folders(c, p, Q, dcand):
+            dunion = set().union(*[d for _, d in per[0]]) if per is not None and multi else None
+            for it in self._match_folders(c, p, Q, dcand, loc if multi else None, dunion):
                 found[it["id"]] = it
         # ---- 全文
         budget = float(p.get("budget") or 6.0)
@@ -1987,23 +2045,20 @@ class Library(object):
                         it = self._item(r)
                         it["score"] = 0
                         found[r["id"]] = it
-                    it["hits"] = len(spans)
-                    it["capped"] = len(spans) >= 3000
-                    it["snippets"] = self._snippets(text, spans, Q, groups=info.get("groups"))
-                    u16 = u16_mapper(text)
-                    if u16:
-                        for sn in it["snippets"]:
-                            sn["pos"] = u16(sn["pos"])
-                            for sg in sn["segs"]:
-                                if len(sg) > 2:
-                                    sg[2], sg[3] = u16(sg[2]), u16(sg[3])
+                    self._attach_snippets(it, text, spans, Q, info.get("groups"))
                     if Q.fuzzy:
                         it["score"] += 100.0 * (n - i) / max(n, 1) + 400.0 * info["sim"]
                         it["sim"] = max(it.get("sim") or 0, round(info["sim"], 3))
                     else:
                         it["score"] += 500.0 * (n - i) / max(n, 1)
                 res["candidates"] = n
+        # ---- 跨欄位：詞分在文件名、文件夾名、全文裡的
+        if multi and scope in ("all", "name"):
+            if self._cross_files(c, Q, per, loc, scope, cols, where, args, found, max(0, limit - len(found)), stop):
+                res["truncated"] = True
         items = list(found.values())
+        if Q.neg and loc is not None:
+            items = self._neg_filter(items, Q, loc, scope)
         if sort == "relevance":
             items.sort(key=lambda x: -x["score"])
         elif sort == "hits":
@@ -2065,7 +2120,266 @@ class Library(object):
             stop.add(p["dir"].rstrip("/"))
         return agg, stop
 
-    def _match_folders(self, c, p, Q, dcand=None):
+    @staticmethod
+    def _grp_hit(text, rxs):
+        """一組（幾個選項之一）在 text 裡有沒有命中。"""
+        for rx in rxs:
+            if isinstance(rx, FuzzyTerm):
+                for _ in rx.finditer(text, 1, {}, None):
+                    return True
+                continue
+            for m in rx.finditer(text):
+                if m.end() > m.start():
+                    return True
+        return False
+
+    @staticmethod
+    def _group_hits(text, pos, cap=50, stop=None):
+        """各正向組在 text 裡的命中：[(區間列表, 最佳相似度)]，沒有命中的組為 ([], 0)。"""
+        out, ctx = [], {}
+        for rxs in pos:
+            spans, best = [], 0.0
+            for rx in rxs:
+                if isinstance(rx, FuzzyTerm):
+                    for a, b, d in rx.finditer(text, cap, ctx, stop):
+                        spans.append((a, b))
+                        best = max(best, 1.0 - float(d) / rx.m)
+                    continue
+                for m in rx.finditer(text):
+                    if m.end() > m.start():
+                        spans.append((m.start(), m.end()))
+                        best = 1.0
+                        if len(spans) >= cap:
+                            break
+            out.append((spans, best))
+        return out
+
+    @staticmethod
+    def _merge_spans(spans):
+        out = []
+        for s, e in sorted(spans):
+            if out and s <= out[-1][1]:
+                if e > out[-1][1]:
+                    out[-1] = (out[-1][0], e)
+            else:
+                out.append((s, e))
+        return out
+
+    def _attach_snippets(self, it, text, spans, Q, groups=None):
+        it["hits"] = len(spans)
+        it["capped"] = len(spans) >= 3000
+        it["snippets"] = self._snippets(text, spans, Q, groups=groups)
+        u16 = u16_mapper(text)
+        if u16:
+            for sn in it["snippets"]:
+                sn["pos"] = u16(sn["pos"])
+                for sg in sn["segs"]:
+                    if len(sg) > 2:
+                        sg[2], sg[3] = u16(sg[2]), u16(sg[3])
+
+    def _loc_matcher(self, c, Q, per_dirs=None):
+        """文件夾路徑 → (它和上層文件夾〔資料庫根以下〕名稱裡命中的正向組號, 是否命中排除詞, 命中的文件夾路徑)，
+        按路徑緩存。per_dirs：各組名稱預篩出的文件夾集合（必要條件）；None 時逐個覆核。"""
+        roots = set(r[0] for r in c.execute("SELECT path FROM roots"))
+        memo, none = {}, (frozenset(), False, ())
+        allg = range(len(Q.pos))
+
+        def loc(d):
+            r = memo.get(d)
+            if r is not None:
+                return r
+            if not d or d in roots:
+                r = none
+            else:
+                up = os.path.dirname(d)
+                pr = loc(up) if up != d else none
+                b = os.path.basename(d)
+                own = frozenset(i for i in allg if (per_dirs is None or d in per_dirs[i]) and self._grp_hit(b, Q.pos[i]))
+                ng = pr[1] or any(self._grp_hit(b, rxs) for rxs in Q.neg)
+                r = (pr[0] | own, ng, pr[2] + ((d,) if own else ()))
+            memo[d] = r
+            return r
+        return loc
+
+    def _content_ids(self, c, Q, i, memo):
+        """第 i 個正向組的全文預篩：可能含這個詞的文件 id 集合（必要條件，不會漏）；無法預篩時為 None。"""
+        if i in memo:
+            return memo[i]
+        g, ids = Q.pgroups[i], set()
+        try:
+            for a in g["alts"]:
+                if a in Q.fuzzy:
+                    rules = self.fts_fuzzy(Q.fuzzy[a])
+                else:
+                    ph = self.wild_fts(a) if is_wild(g, a) else self.fts_phrase(a)
+                    rules = [([ph], 1)] if ph else []
+                if not rules:
+                    ids = None
+                    break
+                cur = None
+                for phs, need in rules:
+                    sub = " UNION ALL ".join(["SELECT rowid AS id FROM fts WHERE fts MATCH ?"] * len(phs))
+                    got = set(r[0] for r in c.execute(
+                        "SELECT id FROM (%s) GROUP BY id HAVING COUNT(*) >= ?" % sub, phs + [need]))
+                    cur = got if cur is None else cur & got
+                ids |= cur
+        except sqlite3.OperationalError as e:
+            self.log("fts error (cross): %s" % e)
+            ids = None
+        memo[i] = ids
+        return ids
+
+    def _rows_by_id(self, c, cols, where, args, ids):
+        out = {}
+        ids = list(ids)
+        for k in range(0, len(ids), 900):
+            chunk = ids[k:k + 900]
+            for r in c.execute("SELECT %s FROM files f WHERE f.id IN (%s)%s" % (
+                    cols, ",".join("?" * len(chunk)), (" AND " + " AND ".join(where)) if where else ""), chunk + args):
+                out[r["id"]] = r
+        return out
+
+    def _cross_files(self, c, Q, per, loc, scope, cols, where, args, found, room, stop):
+        """跨欄位的「且」：每個詞在文件名、所在文件夾（資料庫根以下）的名稱或全文（範圍含全文時）裡出現即可，
+        但至少一個詞要在文件名或全文裡——只在文件夾名裡出現的，由那個文件夾本身作為結果。
+        只補 found 裡沒有的（全在文件名裡、全在全文裡的已由前面找出）。要讀全文覆核的至多 room 個；
+        因時間或數量沒看完時返回 True。"""
+        n = len(Q.pos)
+        full = frozenset(range(n))
+        with_text = scope == "all"
+        if per is not None:
+            gks, ids, fdirs = [x for x, _ in per[0]], per[1], per[2]
+            dirset = frozenset(fdirs)
+        else:
+            gks = None                                     # 不能預篩：每個文件名都要覆核
+            ids, fdirs, dirset = self.names.snapshot()
+        hot = set(d for d in dirset if loc(d)[0])          # 所在文件夾（或上層）名稱裡有詞的
+        if not hot and (not with_text or (gks is not None and not any(gks))):
+            return False        # 文件夾名裡沒有詞：只查名稱時湊不齊；文件名裡也沒有時，剩下的只能全在全文裡（前面已查）
+        cmemo = {}
+
+        def content_maybe(fid, R):
+            for j in R:
+                s = self._content_ids(c, Q, j, cmemo)
+                if s is not None and fid not in s:
+                    return False
+            return True
+        # ① 初篩：只用預篩集合和文件夾，不碰數據庫
+        if gks is None:
+            ks = range(len(ids))
+        else:
+            ks = set().union(*gks)
+            if hot:
+                ks.update(k for k, d in enumerate(fdirs) if d in hot)
+        cands = []
+        for k in ks:
+            fid = ids[k]
+            if fid in found:
+                continue
+            lg = loc(fdirs[k])
+            if lg[1]:
+                continue                                   # 所在文件夾名含排除詞
+            npre = full if gks is None else frozenset(i for i in range(n) if k in gks[i])
+            R = full - npre - lg[0]
+            if R and not with_text:
+                continue
+            if not R and not npre:
+                continue
+            if R and not content_maybe(fid, R):
+                continue
+            cands.append(fid)
+        if not cands:
+            return False
+        # ② 取出記錄，覆核文件名
+        rows = self._rows_by_id(c, cols, where, args, cands)
+        text_q = []
+        for fid in cands:
+            r = rows.get(fid)
+            if r is None:
+                continue
+            name = r["name"]
+            if Q.neg and any(self._grp_hit(name, rxs) for rxs in Q.neg):
+                continue
+            gh = self._group_hits(name, Q.pos, cap=50)
+            sn = frozenset(i for i in range(n) if gh[i][0])
+            lg = loc(r["dir"])
+            R = full - sn - lg[0]
+            if not R:
+                if not sn:
+                    continue
+                it = self._item(r)
+                it["name_segs"] = self.segs(name, self._merge_spans([x for i in sn for x in gh[i][0]]), Q)
+                sim = min(gh[i][1] for i in sn)
+                it["score"] = 600 + (100 - min(len(name), 100)) - 1000 * (1 - sim)
+                it["hits"] = 0
+                if Q.fuzzy:
+                    it["sim"] = round(sim, 3)
+                if lg[2]:
+                    it["dir_hits"] = list(lg[2])
+                found[fid] = it
+            elif with_text and content_maybe(fid, R):
+                text_q.append((len(sn), r["mtime"] or 0, r, gh, sn, lg, R))
+        # ③ 讀全文覆核：文件名裡詞多的、新的先看
+        text_q.sort(key=lambda x: (-x[0], -x[1]))
+        verified = 0
+        for _, _, r, gh, sn, lg, R in text_q:
+            if verified >= room or stop():
+                return True
+            text = self.get_text(r["id"])
+            if text is None:
+                continue
+            if Q.neg and any(self._grp_hit(text, rxs) for rxs in Q.neg):
+                continue
+            th = self._group_hits(text, Q.pos, cap=3000, stop=stop if Q.fuzzy else None)
+            if any(not th[j][0] for j in R):
+                continue
+            verified += 1
+            it = self._item(r)
+            if sn:
+                it["name_segs"] = self.segs(r["name"], self._merge_spans([x for i in sn for x in gh[i][0]]), Q)
+            spans = self._merge_spans([x for sp, _ in th for x in sp])
+            self._attach_snippets(it, text, spans, Q, [sorted(a for a, _ in sp) for sp, _ in th if sp])
+            sim = min([th[j][1] for j in R] + [gh[i][1] for i in sn])
+            it["score"] = 100 + 300.0 * len(sn) / n - (300 * (1 - sim) if Q.fuzzy else 0)
+            if Q.fuzzy:
+                it["sim"] = round(sim, 3)
+            if lg[2]:
+                it["dir_hits"] = list(lg[2])
+            found[r["id"]] = it
+        return False
+
+    def _neg_filter(self, items, Q, loc, scope):
+        """排除詞：在名稱、所在文件夾名（資料庫根以下）裡出現的都去掉；範圍含全文時，
+        只按名稱找到、未讀過全文的文件，全文裡出現排除詞的也去掉。"""
+        c, nfts, out = self.conn(), None, []
+        for it in items:
+            if any(self._grp_hit(it["name"], rxs) for rxs in Q.neg) or loc(it["dir"])[1]:
+                continue
+            if scope == "all" and not it.get("folder") and "snippets" not in it:
+                if nfts is None:
+                    nfts = set()
+                    for g in Q.groups:
+                        if not g["neg"]:
+                            continue
+                        for a in g["alts"]:
+                            ph = self.wild_fts(a) if is_wild(g, a) else self.fts_phrase(a)
+                            if ph:
+                                try:
+                                    nfts.update(r[0] for r in c.execute("SELECT rowid FROM fts WHERE fts MATCH ?", (ph,)))
+                                except sqlite3.OperationalError:
+                                    pass
+                if it["id"] in nfts:
+                    text = self.get_text(it["id"])
+                    if text is not None and any(self._grp_hit(text, rxs) for rxs in Q.neg):
+                        continue
+            out.append(it)
+        return out
+
+    def _match_folders(self, c, p, Q, dcand=None, loc=None, dunion=None):
+        """名稱匹配的文件夾。loc 給出時（幾個詞）：每個詞在這個文件夾或其上層文件夾的名稱裡出現即可，
+        但至少一個詞在它自己的名稱裡；dunion 是這時的候選（任一詞的預篩）。"""
+        if loc is not None:
+            dcand = dunion
         self.names.ensure()
         roots = [(r[0], r[1]) for r in c.execute("SELECT id, path FROM roots")]
         fdir = p["dir"].rstrip("/") if p.get("dir") else None
@@ -2083,10 +2397,26 @@ class Library(object):
             if rid is None or (froot and rid != froot):
                 continue
             name = os.path.basename(path)
-            info = {}
-            spans = self._match_all(name, Q.pos, Q.neg, cap=50, info=info)
-            if spans is None:
-                continue
+            dhits = None
+            if loc is None:
+                info = {}
+                spans = self._match_all(name, Q.pos, Q.neg, cap=50, info=info)
+                if spans is None:
+                    continue
+                sim, strict = info["sim"], True
+            else:
+                if any(self._grp_hit(name, rxs) for rxs in Q.neg):
+                    continue
+                gh = self._group_hits(name, Q.pos, cap=50)
+                own = [i for i, (sp, _) in enumerate(gh) if sp]
+                if not own:
+                    continue
+                up = loc(os.path.dirname(path))
+                if up[1] or len(up[0].union(own)) < len(Q.pos):
+                    continue
+                spans = self._merge_spans([x for i in own for x in gh[i][0]])
+                sim, strict = min(gh[i][1] for i in own), len(own) == len(Q.pos)
+                dhits = up[2]
             n, sz, mt = c.execute("SELECT COUNT(*), SUM(size), MAX(mtime) FROM files WHERE dir=? OR (dir>=? AND dir<?)",
                                   (path, path + "/", path + "0")).fetchone()
             if not n:
@@ -2099,9 +2429,11 @@ class Library(object):
                         "count": n, "size": sz or 0, "mtime": mt or 0, "starred": False, "status": 0,
                         "pages": 0, "chars": 0, "note": False, "hits": 0,
                         "name_segs": self.segs(name, spans, Q),
-                        "score": 2000 + (100 - min(len(name), 100)) - 1000 * (1 - info["sim"])})
+                        "score": (2000 if strict else 800) + (100 - min(len(name), 100)) - 1000 * (1 - sim)})
+            if dhits:
+                out[-1]["dir_hits"] = list(dhits)
             if Q.fuzzy:
-                out[-1]["sim"] = round(info["sim"], 3)
+                out[-1]["sim"] = round(sim, 3)
             if len(out) >= 300:
                 break
         return out

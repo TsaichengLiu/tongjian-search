@@ -58,7 +58,7 @@ _RO = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "
 TOOLS = [
     {"name": "search", "title": "檢索文件名與全文",
      "description": ("在通檢的索引裡檢索本機文件（文件名、文件夾名、全文），簡繁異體互通（查「万历」可得「萬曆」「萬歷」）。"
-                     "語法：空格＝且，|＝或，-詞（或 !詞）＝排除，\"…\"＝含空格的西文短語，* 任意幾個字（不跨句）、? 一個字。fuzzy 可容許異文，適合拿一句原文找它被引用、轉錄的地方。"
+                     "語法：空格＝且（每個詞在文件名、所在文件夾名或全文裡出現即可），|＝或，-詞（或 !詞）＝排除，\"…\"＝含空格的西文短語，* 任意幾個字（不跨句）、? 一個字。fuzzy 可容許異文，適合拿一句原文找它被引用、轉錄的地方。"
                      "檢索式裡還可以寫篩選詞：ext:pdf;docx、size:>10mb、dm:2024 或 dm:2024-03..2024-06、path:明史、-path:草稿。"
                      "regex=true 時整個檢索式（篩選詞除外）是正則表達式，漢字仍按 mode 簡繁異體互通。"
                      "返回每個文件的 id、路徑、頁數和帶頁碼的命中片段；query 為空時按篩選條件列出文件。"),
@@ -369,6 +369,9 @@ class Service(object):
                 head += "，列出前 %d 項" % len(items)
         if fz and not r.get("fuzzy_terms"):
             head += "\n註：檢索詞都不足 3 字（或相似度太高），按原方式匹配。"
+        if r.get("fuzzy_fallback"):
+            head += "\n註：沒有完全相符的結果（可能有錯字），以下是自動改用模糊匹配（相似度 ≥ %d%%）找到的；〔〕裡是與檢索詞不同的字。" % round(
+                r["fuzzy"] * 100)
         lines = [head]
         for k, it in enumerate(items, 1):
             name = mark_segs(it["name_segs"]) if it.get("name_segs") else it["name"]
