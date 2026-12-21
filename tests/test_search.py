@@ -98,6 +98,18 @@ def test_typo_falls_back_to_fuzzy():
     assert got == [], got
 
 
+def test_only_files_includes_content():
+    L = lib()
+    fid = [it["id"] for it in L.search({"q": "", "limit": "50"})["items"] if it["name"] == "南渡錄.txt"][0]
+    got, r = names("史可法", scope="name", ids=str(fid))       # 範圍只有文件：「僅文件名」也查全文
+    assert got == ["南渡錄.txt"] and r.get("scope_auto") == "all", got
+    got, r = names("史可法", scope="name")                      # 沒有限定文件時照舊只比名稱
+    assert got == [] and not r.get("scope_auto"), got
+    d = os.path.dirname(L.search({"q": "", "ids": str(fid)})["items"][0]["dir"])
+    got, r = names("史可法", scope="name", ids=str(fid), dirs='["%s"]' % d)   # 範圍裡有文件夾：照舊
+    assert not r.get("scope_auto"), got
+
+
 if __name__ == "__main__":
     try:
         for k, v in sorted(globals().items()):

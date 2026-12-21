@@ -580,6 +580,7 @@ function buildItems() {
 }
 async function runSearch(opt = {}) {
   clearTimeout(searchTimer);
+  syncScopeBtn();
   if (S.dupView) return loadDups();
   const seq = ++searchSeq;
   const p = new URLSearchParams({ q: S.q, mode: S.mode, scope: S.scope, sort: S.sort, limit: S.limit, gen: seq });
@@ -656,6 +657,7 @@ function renderResHead() {
           : `<span class="fz-note" title="${esc(tip)}">≈ ${ft.length ? '模糊 ≥ ' + Math.round(r.fuzzy * 100) + '%' : '詞太短，未模糊'}</span>`;
       }
       if (r.regex) h += `<span class="re-note" title="整個檢索式（篩選詞以外）按正則表達式匹配；漢字仍按匹配方式互通">.* 正則</span>`;
+      if (r.scope_auto) h += `<span class="sc-note" title="檢索範圍設的是「僅文件名」，但現在只在指定的文件中檢索，只比文件名沒有意義，所以一併檢索全文">含全文</span>`;
     } else {
       h += `<span>${countHtml(r.folders || 0, r.total - (r.folders || 0))}${r.merged ? `<span class="dup-note">（本頁合併 ${fmtNum(r.merged)} 個副本）</span>` : ''}</span>`;
     }
@@ -956,6 +958,17 @@ function applyScope(o) {
   setFilter({ root: null, dir: null, only: o });
 }
 function scopeTo(sc) { applyScope({ files: (sc.files || []).slice(), dirs: (sc.dirs || []).slice() }); }
+// 檢索範圍正好是這一個文件
+const onlyThis = pv => { const o = S.filter.only; return !!(o && !o.dirs.length && o.files.length === 1 && o.files[0].id === pv.id); };
+const SCOPE_TIP = ['上方檢索框只在這個文件中檢索（結果裡「全部 N 處」可列出每一處上下文）。再點一次取消',
+  '現在只在這個文件中檢索。點擊取消，回到全部文件'];
+function syncScopeBtn() {          // 範圍從別處改了（右鍵菜單、篩選條的 ×、保存的檢索）時，預覽臺的按鈕跟着變
+  const b = $('#pv-head [data-act="scope"]');
+  if (!b || !S.pv) return;
+  const on = onlyThis(S.pv);
+  b.classList.toggle('on', on);
+  b.title = SCOPE_TIP[+on];
+}
 function scopeAdd(sc) {
   const o = scopeBase();
   for (const x of sc.files || []) if (!o.files.some(y => y.id === x.id)) o.files.push(x);
@@ -1427,18 +1440,19 @@ function renderPreviewHead() {
   head.innerHTML = backHtml(pv) + `<div class="pv-title"><span class="badge k-${pv.kind}">${esc(badgeText(pv))}</span>
     <div class="pv-name" title="雙擊重命名">${esc(pv.name)}</div></div>
     <div class="pv-path">${crumbs}</div>
-    <div class="pv-actions">
+    <div class="pv-actions pv-file">
       <button class="btn primary" data-act="open" title="用默認程序打開（↩）">${I.open}打開</button>
       ${actBtn('ql', I.eye, '快速查看', '用 macOS 的快速查看預覽（空格）')}
       ${actBtn('reveal', I.reveal, '訪達中顯示', '在訪達（Finder）中顯示這個文件（⌘R）')}
       ${actBtn('copy-path', I.copy, '拷貝路徑', '拷貝文件的完整路徑（⌥⌘C）')}
+      ${pv.status === 1 ? actBtn('scope', I.search, '只檢索此文件', SCOPE_TIP[+onlyThis(pv)], onlyThis(pv) ? ' on' : '') : ''}
       <span class="vsep"></span>
       ${actBtn('star', pv.starred ? I.starFill : I.star, pv.starred ? '已收藏' : '收藏', (pv.starred ? '取消收藏' : '加入收藏，在側欄「已收藏」裡找') + '（⌘D）', pv.starred ? ' on' : '')}
       ${actBtn('tag', I.tag, '標籤', '加上或去掉標籤', ' lo')}
       ${actBtn('move', I.move, '移動', '移動到別的文件夾…', ' lo')}
-      ${actBtn('rename', I.pencil, '改名', '重命名（F2，或雙擊文件名）', ' lo')}
+      ${actBtn('rename', I.pencil, '改名', '重命名（F2，或雙擊文件名）', ' lo1')}
       <span class="sp"></span>
-      ${actBtn('trash', I.trash, '刪除', '移到廢紙簍，可在訪達「放回原處」（⌘⌫）', ' lo danger')}
+      ${actBtn('trash', I.trash, '刪除', '移到廢紙簍，可在訪達「放回原處」（⌘⌫）', ' lo1 danger')}
     </div>`;
   if (!pv.exists) head.insertAdjacentHTML('beforeend', `<p style="color:var(--accent);font-size:12px;margin:8px 0 0 46px">文件已不在原處，重新掃描後將從索引中移除。</p>`);
   const tabs = tabsFor(pv);
@@ -2634,7 +2648,7 @@ function findBarHtml() {
 }
 // 原件上能否查找：有文字層、能標註（PDF 不是掃描件；Word 按原文件排版）
 const origFindable = pv => canOrigPv(pv) && pv.text != null;
-const findBtnHtml = () => `<button class="icon-btn find-btn${S.find.open ? ' on' : ''}" data-act="find" title="在本文件內查找（⌘F）">${I.search}</button>`;
+const findBtnHtml = () => `<button class="icon-btn lbl find-btn${S.find.open ? ' on' : ''}" data-act="find" title="在本文件內查找：在預覽裡標出每一處，逐處跳轉；不影響左邊的結果（⌘F）">${I.search}<span>查找</span></button>`;
 // 查找結果變了：重畫當前視圖（全文或原件）；jump＝跳到第一處
 function findRepaint(jump) {
   if (S.pvTab === 'orig' && (V || DV)) return origHitsChanged(jump);
@@ -2880,7 +2894,7 @@ function renderHitbar() {
     ${page ? `<span class="pg-now">第 ${page} 頁</span>` : ''}` :
     `<span style="color:var(--text-3)">${msg}</span>`}
     <span class="grow"></span>
-    <button class="icon-btn${S.find.open ? ' on' : ''}" data-act="find" title="在本文件內查找（⌘F）">${I.search}</button>
+    ${findBtnHtml()}
     ${pv.kind === 'pdf' && pv.exists ? `<button class="icon-btn" data-act="orig-page" title="${n ? '在原件中查看這處命中' : '在原件中查看這一頁'}（也可雙擊命中的詞）">${I.page}</button>` : ''}
     <span class="vsep"></span>
     <button class="icon-btn" data-act="font-down" title="縮小字號" style="font-size:12px;font-weight:600">A</button>
@@ -2973,6 +2987,7 @@ $('#preview').addEventListener('click', async e => {
     case 'ql': return api('quicklook', { id }).catch(fail);
     case 'reveal': return doReveal(id);
     case 'copy-path': return copyText(S.pv.dir + '/' + S.pv.name, '已拷貝路徑');
+    case 'scope': return onlyThis(S.pv) ? setFilter({ only: null }) : scopeTo({ files: [{ id: S.pv.id, name: S.pv.name }] });
     case 'star': return doStar([id], !S.pv.starred);
     case 'tag': { const r = b.getBoundingClientRect(); return tagMenu(r.left, r.bottom + 4, [id]); }
     case 'move': return doMove([id]);

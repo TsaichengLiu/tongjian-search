@@ -354,7 +354,7 @@ class Service(object):
             n_all = len(r["items"])
             head = "檢索「%s」（%s%s · %s%s）：%s%d 項" % (
                 q, MODE_LABEL[mode], " · 正則" if a.get("regex") else " · 模糊 ≥ %d%%" % round(fz * 100) if fz else "",
-                SCOPE_LABEL[scope],
+                SCOPE_LABEL[r.get("scope_auto") or scope],
                 "；" + "，".join(filt) if filt else "", "至少 " if r.get("truncated") else "", n_all)
             if len(items) < n_all:
                 head += "，列出前 %d 項" % len(items)

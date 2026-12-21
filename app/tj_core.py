@@ -1906,6 +1906,11 @@ class Library(object):
                " f.pages, f.chars, f.note"
         groups = ([{"neg": False, "alts": [words]}] if rx else parse_query(words)) if words else []
         res = {"q": q, "mode": level, "fuzzy": fz, "regex": rx, "variants": [], "items": [], "truncated": False}
+        if scope == "name" and words:
+            sids, sdirs = self.scope_set(p)
+            if sids and not sdirs:
+                # 只在指定的幾個文件中檢索時，只比文件名多半一無所獲：一併檢索全文
+                scope = res["scope_auto"] = "all"
         if bad:
             res["bad_filters"] = bad
         if qdesc:

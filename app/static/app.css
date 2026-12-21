@@ -340,6 +340,8 @@ select:focus { border-color: var(--accent); }
 .icon-btn.on { color: var(--accent); }
 .icon-btn svg { width: 17px; height: 17px; }
 .icon-btn:disabled { opacity: .35; pointer-events: none; }
+.icon-btn.lbl { width: auto; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px 0 6px; font-size: 12.5px; white-space: nowrap; }
+.hitbar .icon-btn.lbl, .pgbar .icon-btn.lbl { width: auto; }
 
 /* 異體展開條 */
 .variant-bar {
@@ -458,6 +460,7 @@ mark, .h1, .h2 { color: inherit; border-radius: 2px; }
   padding: 1px 7px; font-variant-numeric: tabular-nums; font-weight: 600;
 }
 .fz-note { color: var(--fz); cursor: help; }
+.sc-note { color: var(--text-3); cursor: help; }
 .re-note { color: var(--accent); font: 600 11.5px var(--mono); cursor: help; }
 /* 檢索式裡的篩選詞（ext: size: dm: path:）：只讀的說明，刪掉檢索式裡的詞即取消 */
 .qfchip {
@@ -518,7 +521,7 @@ mark, .h1, .h2 { color: inherit; border-radius: 2px; }
 .pv-path i { font-style: normal; opacity: .5; padding: 0 1px; }
 .pv-actions { display: flex; align-items: center; gap: 2px; margin: 10px 0 0 40px; }
 .pv-actions .sp { flex: 1; }
-.pv-actions .btn { height: 28px; padding: 0 11px; font-size: 12.5px; margin-right: 4px; }
+.pv-actions .btn { height: 28px; padding: 0 11px; font-size: 12.5px; margin-right: 4px; flex: none; white-space: nowrap; }
 .pv-actions .act {
   height: 28px; padding: 0 8px 0 7px; border: 0; border-radius: 7px; background: transparent; color: var(--text-2);
   display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; white-space: nowrap; flex: none;
@@ -532,6 +535,10 @@ mark, .h1, .h2 { color: inherit; border-radius: 2px; }
 .pv-actions .vsep { width: 1px; height: 16px; background: var(--line-2); margin: 0 4px; flex: none; }
 @container (max-width: 700px) { .pv-actions .act.lo .al { display: none; } .pv-actions .act.lo { padding: 0 7px; } }
 @container (max-width: 560px) { .pv-actions .act .al { display: none; } .pv-actions .act { padding: 0 7px; } }
+/* 文件的按鈕多：先收改名、刪除（筆、廢紙簍一看就懂），再收標籤、移動，最後全部只留圖標 */
+@container (max-width: 856px) { .pv-file .act.lo1 .al { display: none; } .pv-file .act.lo1 { padding: 0 7px; } }
+@container (max-width: 795px) { .pv-file .act.lo .al { display: none; } .pv-file .act.lo { padding: 0 7px; } }
+@container (max-width: 735px) { .pv-file .act .al { display: none; } .pv-file .act { padding: 0 7px; } }
 .tabs { display: flex; gap: 18px; padding: 0 20px; border-bottom: 1px solid var(--line); margin-top: 12px; }
 .tabs button {
   border: 0; background: none; padding: 8px 1px 9px; color: var(--text-3); font-weight: 500;
