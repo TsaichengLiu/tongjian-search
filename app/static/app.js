@@ -873,6 +873,13 @@ const selIds = () => {
   return ids;
 };
 const selItems = () => S.items.filter(i => S.sel.has(i.id));
+// 選中的（或正在預覽的）文件、文件夾的完整路徑
+function selPaths() {
+  const ids = S.sel.size ? Array.from(S.sel) : (S.cur ? [S.cur] : []);
+  const out = ids.map(i => S.items.find(x => x.id === i)).filter(Boolean).map(it => it.folder ? it.path : it.dir + '/' + it.name);
+  if (!out.length && S.pv) out.push(S.pv.folder ? S.pv.path : S.pv.dir + '/' + S.pv.name);
+  return out;
+}
 function itemMenu(x, y) {
   const f = S.sel.size === 1 ? S.items.find(i => i.id === S.cur && i.folder) : null;
   if (f) {
@@ -1121,8 +1128,8 @@ async function doMove(ids) {
     runSearch({ keepScroll: true, reloadPreview: true });
   } catch (e) { fail(e); }
 }
-function copyText(t) {
-  const done = () => toast('已拷貝');
+function copyText(t, msg) {
+  const done = () => toast(msg || '已拷貝');
   if (navigator.clipboard && window.isSecureContext) {
     navigator.clipboard.writeText(t).then(done, () => legacyCopy(t, done));
   } else legacyCopy(t, done);
@@ -1352,10 +1359,10 @@ function renderFolder(el) {
     <div class="pv-actions">
       <button class="btn primary" data-fact="open" title="在訪達中打開（↩）">${I.open}在訪達中打開</button>
       <button class="btn" data-fact="filter" title="只在此文件夾內檢索和瀏覽">${I.search}只看此文件夾</button>
-      <button class="icon-btn" data-fact="reveal" title="在訪達中顯示（⌘R）">${I.reveal}</button>
-      <button class="icon-btn" data-fact="copy" title="拷貝路徑">${I.copy}</button>
+      ${actBtn('reveal', I.reveal, '訪達中顯示', '在訪達（Finder）中顯示這個文件夾（⌘R）', '', 'data-fact')}
+      ${actBtn('copy', I.copy, '拷貝路徑', '拷貝文件夾的完整路徑（⌥⌘C）', '', 'data-fact')}
       <span class="sp"></span>
-      <button class="icon-btn" data-fact="exclude" title="排除此文件夾（移出索引，文件不受影響）">${I.ban}</button></div></div>
+      ${actBtn('exclude', I.ban, '不收錄', '排除此文件夾：移出索引，以後也不收錄（硬盤上的文件不受影響）', ' lo danger', 'data-fact')}</div></div>
     <div class="fd-sum">
       <div class="fd-stats">
         <div><b>${fmtNum(f.count)}</b> 個文件${nd ? ` · <b>${fmtNum(nd)}</b> 個子文件夾（本層 ${f.subs} 個）` : ''} · ${fmtSize(f.size)}</div>
@@ -1409,6 +1416,9 @@ function rerenderFolder() {
   if (body) f.scroll = body.scrollTop;
   renderFolder($('#preview'));
 }
+// 預覽臺的操作按鈕：圖標配文字；預覽欄窄時，次要的（lo）先只留圖標，再窄全部只留圖標
+const actBtn = (act, icon, label, title, cls = '', attr = 'data-act') =>
+  `<button class="act${cls}" ${attr}="${act}" title="${esc(title)}" aria-label="${esc(label)}">${icon}<span class="al">${label}</span></button>`;
 function renderPreviewHead() {
   const pv = S.pv, head = $('#pv-head');
   if (!pv || !head) return;
@@ -1418,14 +1428,16 @@ function renderPreviewHead() {
     <div class="pv-path">${crumbs}</div>
     <div class="pv-actions">
       <button class="btn primary" data-act="open" title="用默認程序打開（↩）">${I.open}打開</button>
-      <button class="icon-btn" data-act="ql" title="快速查看（空格）">${I.eye}</button>
-      <button class="icon-btn" data-act="reveal" title="在訪達中顯示（⌘R）">${I.reveal}</button>
-      <button class="icon-btn${pv.starred ? ' on' : ''}" data-act="star" title="${pv.starred ? '取消收藏' : '收藏'}（⌘D）">${pv.starred ? I.starFill : I.star}</button>
-      <button class="icon-btn" data-act="tag" title="標籤">${I.tag}</button>
-      <button class="icon-btn" data-act="move" title="移動到…">${I.move}</button>
-      <button class="icon-btn" data-act="rename" title="重命名（F2）">${I.pencil}</button>
+      ${actBtn('ql', I.eye, '快速查看', '用 macOS 的快速查看預覽（空格）')}
+      ${actBtn('reveal', I.reveal, '訪達中顯示', '在訪達（Finder）中顯示這個文件（⌘R）')}
+      ${actBtn('copy-path', I.copy, '拷貝路徑', '拷貝文件的完整路徑（⌥⌘C）')}
+      <span class="vsep"></span>
+      ${actBtn('star', pv.starred ? I.starFill : I.star, pv.starred ? '已收藏' : '收藏', (pv.starred ? '取消收藏' : '加入收藏，在側欄「已收藏」裡找') + '（⌘D）', pv.starred ? ' on' : '')}
+      ${actBtn('tag', I.tag, '標籤', '加上或去掉標籤', ' lo')}
+      ${actBtn('move', I.move, '移動', '移動到別的文件夾…', ' lo')}
+      ${actBtn('rename', I.pencil, '改名', '重命名（F2，或雙擊文件名）', ' lo')}
       <span class="sp"></span>
-      <button class="icon-btn" data-act="trash" title="移到廢紙簍（⌘⌫）">${I.trash}</button>
+      ${actBtn('trash', I.trash, '刪除', '移到廢紙簍，可在訪達「放回原處」（⌘⌫）', ' lo danger')}
     </div>`;
   if (!pv.exists) head.insertAdjacentHTML('beforeend', `<p style="color:var(--accent);font-size:12px;margin:8px 0 0 46px">文件已不在原處，重新掃描後將從索引中移除。</p>`);
   const tabs = tabsFor(pv);
@@ -2959,6 +2971,7 @@ $('#preview').addEventListener('click', async e => {
     case 'open': return doOpen(id);
     case 'ql': return api('quicklook', { id }).catch(fail);
     case 'reveal': return doReveal(id);
+    case 'copy-path': return copyText(S.pv.dir + '/' + S.pv.name, '已拷貝路徑');
     case 'star': return doStar([id], !S.pv.starred);
     case 'tag': { const r = b.getBoundingClientRect(); return tagMenu(r.left, r.bottom + 4, [id]); }
     case 'move': return doMove([id]);
@@ -3579,7 +3592,7 @@ function showHelp() {
     <div class="legend"><span><span class="h1">原字命中</span></span><span><span class="h2">異體命中</span>（原文字形與檢索詞不同）</span>
       <span><span class="h3">模糊差異</span>（與檢索詞不同的字）</span></div>
     <div class="field"><label>快捷鍵</label><p class="hint" style="margin:0">
-      ⌘K 檢索框 · ⌘F 在本文件內查找 · ↑↓ 選擇文件 · ↩ 打開 · 空格 快速查看 · ⌘R 在訪達中顯示 · ⌘G / ⇧⌘G 下一處／上一處命中 ·
+      ⌘K 檢索框 · ⌘F 在本文件內查找 · ↑↓ 選擇文件 · ↩ 打開 · 空格 快速查看 · ⌘R 在訪達中顯示 · ⌥⌘C 拷貝路徑 · ⌘G / ⇧⌘G 下一處／上一處命中 ·
       ⌘D 收藏 · F2 重命名 · ⌘⌫ 移到廢紙簍 · ⌘1/2/3 切換匹配方式 · ⌘4 模糊開關 · ⌘5 正則開關</p></div>
     <p class="hint">通配符、篩選詞、正則的寫法和例子：點工具欄右上角的 <b>?</b>。</p>`,
     buttons: [{ label: '知道了', primary: true, value: 'ok' }],
@@ -3741,6 +3754,11 @@ document.addEventListener('keydown', e => {
     return doStar(ids, !st);
   }
   if (e.key === 'F2') { e.preventDefault(); return fid && !pvFolder && doRename(fid); }
+  if (mod && e.altKey && e.code === 'KeyC') {
+    e.preventDefault();
+    const ps = selPaths();
+    return ps.length && copyText(ps.join('\n'), ps.length > 1 ? `已拷貝 ${ps.length} 個路徑` : '已拷貝路徑');
+  }
   if (mod && e.key === 'Backspace') { e.preventDefault(); const ids = selIds(); return ids.length && doTrash(ids); }
   if (mod && e.key === 'a') { e.preventDefault(); S.sel = new Set(S.items.map(i => i.id)); renderResults(); renderPreview(); }
 });
