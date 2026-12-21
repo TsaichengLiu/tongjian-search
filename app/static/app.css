@@ -294,6 +294,17 @@ svg .fill { fill: currentColor; stroke: none; }
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--panel); color: var(--accent); box-shadow: var(--shadow-1); font-weight: 600; }
 .select-wrap { position: relative; flex: none; }
+/* 排序 + 方向（相關度時沒有方向） */
+.sort-wrap { display: flex; flex: none; }
+.sort-wrap:not(.rel) select { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.sortdir {
+  height: 34px; padding: 0 10px; margin-left: -1px; border-radius: 0 9px 9px 0; flex: none;
+  border: 1px solid var(--line-2); background: var(--panel); color: var(--text-2); box-shadow: var(--shadow-1);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.sortdir:hover { color: var(--text); }
+.sortdir.rev { color: var(--accent); }
+.sort-wrap.rel .sortdir { display: none; }
 /* 模糊檢索開關 + 相似度 */
 .fz { display: flex; align-items: center; flex: none; }
 .fz-btn {

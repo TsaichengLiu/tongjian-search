@@ -3,6 +3,7 @@
 import bisect
 import fnmatch
 import hashlib
+import heapq
 import json
 import os
 import queue
@@ -674,6 +675,26 @@ class Watcher(object):
                     self.on_event(path.decode("utf-8"), int(fl))
                 except Exception:  # noqa
                     pass
+
+
+def min_window(groups):
+    """幾個詞各取一處命中時，能把它們都框住的最短跨度（字符數，按起點算）。groups：各詞命中起點，已排序。"""
+    if len(groups) < 2:
+        return 0
+    h = [(g[0], j, 0) for j, g in enumerate(groups)]
+    hi = max(x[0] for x in h)
+    heapq.heapify(h)
+    best = hi - h[0][0]
+    while best:
+        a, j, t = heapq.heappop(h)
+        best = min(best, hi - a)
+        t += 1
+        if t >= len(groups[j]):
+            break
+        b = groups[j][t]
+        hi = max(hi, b)
+        heapq.heappush(h, (b, j, t))
+    return best
 
 
 class Library(object):
@@ -1860,7 +1881,7 @@ class Library(object):
         q = (p.get("q") or "").strip()
         level = p.get("mode") if p.get("mode") in Normalizer.LEVELS else "full"
         scope = p.get("scope") or "all"
-        sort = p.get("sort") or "relevance"
+        sort, rev = self._sort_param(p)
         limit = max(1, min(int(p.get("limit") or 200), 5000))
         cross = self.setting("cross_punct") == "1"
         fz = fuzzy_param(p)
@@ -1901,17 +1922,28 @@ class Library(object):
             folders, ftotal = [], 0
             if want_folders and not qf and not p.get("kind") and not p.get("tag") and \
                     p.get("starred") not in ("1", 1, True, "true"):
-                folders, ftotal = self._list_folders(c, p, sort, limit)
-            rows, total = [], 0
+                folders, ftotal = self._list_folders(c, p, sort, rev, limit)
+            rows, total = [], None
+            wsql = ("WHERE " + " AND ".join(where)) if where else ""
             if not files_off and len(folders) < limit:
-                order = {"name": "f.name COLLATE NOCASE ASC", "size": "f.size DESC",
-                         "mtime_asc": "f.mtime ASC"}.get(sort, "f.mtime DESC")
-                sql = "SELECT %s FROM files f %s ORDER BY %s LIMIT ?" % (
-                    cols, ("WHERE " + " AND ".join(where)) if where else "", order)
-                rows = c.execute(sql, args + [limit - len(folders) + 1]).fetchall()
-            if not files_off:
-                total = c.execute("SELECT COUNT(*) FROM files f %s" % (
-                    ("WHERE " + " AND ".join(where)) if where else ""), args).fetchone()[0]
+                need = limit - len(folders) + 1
+                if sort == "name":
+                    # 與檢索結果同一種文件名次序（數字按大小、漢字按拼音）：只取名稱在 Python 裡排，再取這一頁的記錄
+                    key = self.coll.key
+                    pairs = c.execute("SELECT f.id, f.name FROM files f %s" % wsql, args).fetchall()
+                    total = len(pairs)
+                    pairs.sort(key=lambda r: key(r[1]), reverse=rev)
+                    take = [r[0] for r in pairs[:need]]
+                    del pairs
+                    byid = self._rows_by_id(c, cols, [], [], take)
+                    rows = [byid[i] for i in take if i in byid]
+                else:
+                    sql = "SELECT %s FROM files f %s ORDER BY %s LIMIT ?" % (
+                        cols, wsql, self._order_sql(sort, rev) if sort == "size" else self._order_sql("mtime", rev and sort == "mtime"))
+                    rows = c.execute(sql, args + [need]).fetchall()
+            if not files_off and total is None:
+                total = c.execute("SELECT COUNT(*) FROM files f %s" % wsql, args).fetchone()[0]
+            total = total or 0
             res["truncated"] = len(folders) + len(rows) > limit or ftotal > len(folders)
             res["items"] = folders + self._merge_dups(c, [self._item(r) for r in rows[:limit - len(folders)]], res)
             res["total"] = ftotal + total
@@ -1961,7 +1993,7 @@ class Library(object):
                 rows = c.execute(sql, args)
             else:
                 fcand, dcand = cand
-                rows = self._name_rows(c, cols, where, args, fcand, sort, limit, res)
+                rows = self._name_rows(c, cols, where, args, fcand, sort, rev, limit, res)
             for r in rows:
                 info = {}
                 spans = self._match_all(r["name"], pos, neg, cap=50, info=info)
@@ -1985,6 +2017,8 @@ class Library(object):
 
         def stop():
             return _now() - t0 > budget or bool(gen and self.search_gen != gen)
+        full = sort == "hits"       # 按命中數：候選全部覆核（有時間上限），命中數不封頂在 3000；片段等排完序再取
+        hcap = self.HITS_CAP if full else 3000
         if scope in ("all", "content"):
             fts_pos = []
             for g in ([] if rx else groups):
@@ -2007,26 +2041,33 @@ class Library(object):
                 fts_q = self.regex_fts(words)
             if (rx or any(is_wild(g, a) for g in groups if not g["neg"] for a in g["alts"])) and not Q.fuzzy:
                 if not fts_q:                     # 沒有一定出現的字可預篩：逐個文件掃（有時間上限）
-                    cand = c.execute("SELECT %s FROM files f WHERE f.status=1 %s ORDER BY f.mtime DESC LIMIT 20000" % (
-                        cols, (" AND " + " AND ".join(where)) if where else ""), args).fetchall()
+                    cand = c.execute("SELECT %s FROM files f WHERE f.status=1 %s ORDER BY %s LIMIT 20000" % (
+                        cols, (" AND " + " AND ".join(where)) if where else "",
+                        self._order_sql(sort, rev) if sort == "size" else self._order_sql("mtime", rev and sort == "mtime")), args).fetchall()
             if cand is not None:
                 pass
             elif Q.fuzzy:
                 cand = self._fuzzy_candidates(c, Q, cols, where, args)
             elif fts_q:
-                sql = ("SELECT %s, bm25(fts) AS rank FROM fts JOIN files f ON f.id=fts.rowid "
-                       "WHERE fts MATCH ? %s ORDER BY rank LIMIT 20000") % (
-                    cols, (" AND " + " AND ".join(where)) if where else "")
+                if sort in ("mtime", "size"):        # 按時間、大小：先覆核排在前面的，覆核夠一頁時就是真正的前一頁
+                    sql = ("SELECT %s FROM fts JOIN files f ON f.id=fts.rowid WHERE fts MATCH ? %s ORDER BY %s LIMIT 20000") % (
+                        cols, (" AND " + " AND ".join(where)) if where else "", self._order_sql(sort, rev))
+                else:
+                    sql = ("SELECT %s, bm25(fts) AS rank FROM fts JOIN files f ON f.id=fts.rowid "
+                           "WHERE fts MATCH ? %s ORDER BY rank LIMIT 20000") % (
+                        cols, (" AND " + " AND ".join(where)) if where else "")
                 try:
                     cand = c.execute(sql, [fts_q] + args).fetchall()
                 except sqlite3.OperationalError as e:
                     self.log("fts error %s: %s" % (fts_q, e))
                     cand = []
             if cand is not None:
+                cand = self._order_cand(cand, sort, rev)
                 verified = 0
                 n = len(cand)
+                prox = sort == "relevance" and len(pos) >= 2
                 for i, r in enumerate(cand):
-                    if verified >= limit or _now() - t0 > budget:
+                    if (verified >= limit and not full) or _now() - t0 > budget:
                         res["truncated"] = True
                         break
                     if gen and self.search_gen != gen:
@@ -2036,7 +2077,7 @@ class Library(object):
                     if text is None:
                         continue
                     info = {}
-                    spans = self._match_all(text, pos, neg, info=info, stop=stop if Q.fuzzy else None)
+                    spans = self._match_all(text, pos, neg, cap=hcap, info=info, stop=stop if Q.fuzzy else None)
                     if spans is None:
                         continue
                     verified += 1
@@ -2045,42 +2086,98 @@ class Library(object):
                         it = self._item(r)
                         it["score"] = 0
                         found[r["id"]] = it
-                    self._attach_snippets(it, text, spans, Q, info.get("groups"))
+                    if full:
+                        it["hits"], it["capped"], it["_later"] = len(spans), len(spans) >= hcap, True
+                    else:
+                        self._attach_snippets(it, text, spans, Q, info.get("groups"))
+                    rk = (n - i) / float(max(n, 1))           # 在 bm25 次序裡的位置
+                    if prox:        # 幾個詞：挨得近的（同一句裡）排前面，與 bm25 各佔一半
+                        rk = (rk + 1.0 / (1.0 + min_window(info["groups"]) / self.NEAR_SPAN)) / 2
                     if Q.fuzzy:
-                        it["score"] += 100.0 * (n - i) / max(n, 1) + 400.0 * info["sim"]
+                        it["score"] += 100.0 * rk + 400.0 * info["sim"]
                         it["sim"] = max(it.get("sim") or 0, round(info["sim"], 3))
                     else:
-                        it["score"] += 500.0 * (n - i) / max(n, 1)
+                        it["score"] += 500.0 * rk
                 res["candidates"] = n
         # ---- 跨欄位：詞分在文件名、文件夾名、全文裡的
         if multi and scope in ("all", "name"):
-            if self._cross_files(c, Q, per, loc, scope, cols, where, args, found, max(0, limit - len(found)), stop):
+            # 按相關度時只補到一頁；按其他排序時，跨欄位的也要按同一次序覆核夠一頁，合起來才是真正的前一頁
+            room = max(0, limit - len(found)) if sort == "relevance" else 1 << 30 if full else limit
+            if self._cross_files(c, Q, per, loc, scope, cols, where, args, found, room, stop, sort, rev, hcap):
                 res["truncated"] = True
         items = list(found.values())
         if Q.neg and loc is not None:
             items = self._neg_filter(items, Q, loc, scope)
-        if sort == "relevance":
-            items.sort(key=lambda x: -x["score"])
-        elif sort == "hits":
-            items.sort(key=lambda x: (-(x.get("hits") or 0), -x["score"]))
-        elif sort == "mtime":
-            items.sort(key=lambda x: -(x["mtime"] or 0))
-        elif sort == "mtime_asc":
-            items.sort(key=lambda x: (x["mtime"] or 0))
-        elif sort == "name":
-            items.sort(key=lambda x: (not x.get("folder"), self.coll.key(x["name"])))
-        elif sort == "size":
-            items.sort(key=lambda x: -(x["size"] or 0))
+        self._sort_items(items, sort, rev)
         if len(items) > limit:
             items = items[:limit]
             res["truncated"] = True
         items = self._merge_dups(c, items, res)
+        for it in items:
+            if it.pop("_later", False):
+                self._late_snippets(it, Q)
+            for d in it.get("dups") or ():
+                d.pop("_later", None)
         res["items"] = items
         res["total"] = len(items)
         res["hits"] = sum(x.get("hits") or 0 for x in items)
         self._attach_tags(items + [d for it in items for d in it.get("dups") or []])
         res["took"] = round(_now() - t0, 3)
         return res
+
+    SORTS = ("relevance", "hits", "mtime", "name", "size")
+    HITS_CAP = 100000           # 按命中數排序時每個文件最多數到這麼多處
+    NEAR_SPAN = 30.0            # 鄰近：幾個詞相距 0 字得滿分，30 字得一半，300 字不到一成
+
+    def _sort_param(self, p):
+        """(排序, 是否反向)。反向：命中數從少到多、修改時間從舊到新、文件名倒序、大小從小到大；相關度不反向。"""
+        sort = p.get("sort") or "relevance"
+        rev = p.get("rev") in ("1", 1, True, "true")
+        if sort == "mtime_asc":                    # 舊寫法
+            sort, rev = "mtime", not rev
+        if sort not in self.SORTS:
+            sort = "relevance"
+        return sort, rev and sort != "relevance"
+
+    @staticmethod
+    def _order_sql(sort, rev):
+        """SQL 裡的次序。按文件名時只是粗排（分頁用），準確次序在 Python 裡按 coll.key 排。"""
+        if sort in ("mtime", "size"):
+            return "f.%s %s, f.id" % (sort, "ASC" if rev else "DESC")
+        if sort == "name":
+            return "f.name COLLATE NOCASE " + ("DESC" if rev else "ASC")
+        return "length(f.name), f.id"
+
+    def _order_cand(self, rows, sort, rev):
+        """全文候選按排序鍵排列，先覆核到的就是排在前面的；相關度、命中數時保持原序（bm25）。"""
+        if sort == "name":
+            key = self.coll.key
+            rows.sort(key=lambda r: key(r["name"]), reverse=rev)
+        elif sort in ("mtime", "size"):
+            rows.sort(key=lambda r: r[sort] or 0, reverse=not rev)
+        return rows
+
+    def _sort_items(self, items, sort, rev):
+        """結果排序。同值時按相關度；按文件名時文件夾在前（反向也一樣）。"""
+        items.sort(key=lambda x: -x["score"])
+        if sort == "name":
+            key = self.coll.key
+            items.sort(key=lambda x: key(x["name"]), reverse=rev)
+            items.sort(key=lambda x: not x.get("folder"))
+        elif sort == "hits":
+            items.sort(key=lambda x: x.get("hits") or 0, reverse=not rev)
+        elif sort in ("mtime", "size"):
+            items.sort(key=lambda x: x[sort] or 0, reverse=not rev)
+
+    def _late_snippets(self, it, Q):
+        """按命中數排序時只數了命中，排進這一頁的才取片段（命中數保留全數）。"""
+        text = self.get_text(it["id"])
+        info = {}
+        spans = self._match_all(text, Q.pos, Q.neg, info=info) if text is not None else None
+        if spans:
+            hits, capped = it["hits"], it["capped"]
+            self._attach_snippets(it, text, spans, Q, info.get("groups"))
+            it["hits"], it["capped"] = hits, capped
 
     @staticmethod
     def folder_id(path):
@@ -2165,9 +2262,9 @@ class Library(object):
                 out.append((s, e))
         return out
 
-    def _attach_snippets(self, it, text, spans, Q, groups=None):
+    def _attach_snippets(self, it, text, spans, Q, groups=None, cap=3000):
         it["hits"] = len(spans)
-        it["capped"] = len(spans) >= 3000
+        it["capped"] = len(spans) >= cap
         it["snippets"] = self._snippets(text, spans, Q, groups=groups)
         u16 = u16_mapper(text)
         if u16:
@@ -2239,7 +2336,8 @@ class Library(object):
                 out[r["id"]] = r
         return out
 
-    def _cross_files(self, c, Q, per, loc, scope, cols, where, args, found, room, stop):
+    def _cross_files(self, c, Q, per, loc, scope, cols, where, args, found, room, stop,
+                     sort="relevance", rev=False, hcap=3000):
         """跨欄位的「且」：每個詞在文件名、所在文件夾（資料庫根以下）的名稱或全文（範圍含全文時）裡出現即可，
         但至少一個詞要在文件名或全文裡——只在文件夾名裡出現的，由那個文件夾本身作為結果。
         只補 found 裡沒有的（全在文件名裡、全在全文裡的已由前面找出）。要讀全文覆核的至多 room 個；
@@ -2319,8 +2417,13 @@ class Library(object):
                 found[fid] = it
             elif with_text and content_maybe(fid, R):
                 text_q.append((len(sn), r["mtime"] or 0, r, gh, sn, lg, R))
-        # ③ 讀全文覆核：文件名裡詞多的、新的先看
+        # ③ 讀全文覆核：文件名裡詞多的、新的先看；按時間、大小、文件名排序時按那個次序看
         text_q.sort(key=lambda x: (-x[0], -x[1]))
+        if sort in ("mtime", "size"):
+            text_q.sort(key=lambda x: x[2][sort] or 0, reverse=not rev)
+        elif sort == "name":
+            key = self.coll.key
+            text_q.sort(key=lambda x: key(x[2]["name"]), reverse=rev)
         verified = 0
         for _, _, r, gh, sn, lg, R in text_q:
             if verified >= room or stop():
@@ -2330,7 +2433,7 @@ class Library(object):
                 continue
             if Q.neg and any(self._grp_hit(text, rxs) for rxs in Q.neg):
                 continue
-            th = self._group_hits(text, Q.pos, cap=3000, stop=stop if Q.fuzzy else None)
+            th = self._group_hits(text, Q.pos, cap=hcap, stop=stop if Q.fuzzy else None)
             if any(not th[j][0] for j in R):
                 continue
             verified += 1
@@ -2338,7 +2441,7 @@ class Library(object):
             if sn:
                 it["name_segs"] = self.segs(r["name"], self._merge_spans([x for i in sn for x in gh[i][0]]), Q)
             spans = self._merge_spans([x for sp, _ in th for x in sp])
-            self._attach_snippets(it, text, spans, Q, [sorted(a for a, _ in sp) for sp, _ in th if sp])
+            self._attach_snippets(it, text, spans, Q, [sorted(a for a, _ in sp) for sp, _ in th if sp], cap=hcap)
             sim = min([th[j][1] for j in R] + [gh[i][1] for i in sn])
             it["score"] = 100 + 300.0 * len(sn) / n - (300 * (1 - sim) if Q.fuzzy else 0)
             if Q.fuzzy:
@@ -2463,7 +2566,7 @@ class Library(object):
                 a[3] += 1
         return agg
 
-    def _list_folders(self, c, p, sort, limit):
+    def _list_folders(self, c, p, sort, rev, limit):
         """沒有檢索詞、類型選了「文件夾」：按篩選（資料庫、文件夾、範圍）列出文件夾 → (條目, 總數)。"""
         agg = self.cached("folder_stats", self._all_folder_stats)
         roots = [(r[0], r[1]) for r in c.execute("SELECT id, path FROM roots")]
@@ -2484,13 +2587,11 @@ class Library(object):
             rows.append((path, rid, a))
         key = self.coll.key
         if sort == "name":
-            rows.sort(key=lambda x: key(os.path.basename(x[0])))
+            rows.sort(key=lambda x: key(os.path.basename(x[0])), reverse=rev)
         elif sort == "size":
-            rows.sort(key=lambda x: -x[2][1])
-        elif sort == "mtime_asc":
-            rows.sort(key=lambda x: x[2][2])
+            rows.sort(key=lambda x: x[2][1], reverse=not rev)
         else:
-            rows.sort(key=lambda x: -x[2][2])
+            rows.sort(key=lambda x: x[2][2], reverse=not (rev and sort == "mtime"))
         out = [{"id": self.folder_id(path), "folder": True, "kind": "folder", "ext": "",
                 "name": os.path.basename(path), "dir": os.path.dirname(path), "path": path, "root": rid,
                 "subs": a[3], "count": a[0], "size": a[1], "mtime": a[2], "starred": False, "status": 0,
@@ -2503,7 +2604,7 @@ class Library(object):
     # 「恢復默認設置」會重置的項；自定義異體字與排除列表另行勾選
     RESETTABLE = ("cross_punct", "rescan_minutes", "watch", "skip_projects", "code_fulltext", "mode", "scope",
                   "sort", "collation", "sidebar_w", "list_w", "folder_view", "fuzzy", "fuzzy_sim",
-                  "reader_size", "find_fuzzy", "find_sim", "history_on", "merge_dups", "regex")
+                  "reader_size", "find_fuzzy", "find_sim", "history_on", "merge_dups", "regex", "sort_rev")
 
     def reset_settings(self, variants=False, excludes=False):
         keys = list(self.RESETTABLE) + (["custom_variants"] if variants else []) + (["excludes"] if excludes else [])
@@ -3108,11 +3209,7 @@ class Library(object):
         self.log("maintenance: %.1fs, vacuum=%s, free pages %d/%d, thumbs removed %d" % (
             _now() - t0, vacuumed, free, pages, removed))
 
-    NAME_ORDER = {"relevance": "length(f.name), f.id", "hits": "length(f.name), f.id",
-                  "mtime": "f.mtime DESC", "mtime_asc": "f.mtime ASC",
-                  "name": "f.name COLLATE NOCASE", "size": "f.size DESC"}
-
-    def _name_rows(self, c, cols, where, args, fcand, sort, limit, res):
+    def _name_rows(self, c, cols, where, args, fcand, sort, rev, limit, res):
         """候選不多時直接按 id 取；很多時（幾萬個）放進臨時表，按排序分頁取，夠一頁就停。"""
         ids = list(fcand)
         if len(ids) <= 3000:
@@ -3126,8 +3223,19 @@ class Library(object):
         c.execute("CREATE TEMP TABLE IF NOT EXISTS cand(id INTEGER PRIMARY KEY)")
         c.execute("DELETE FROM cand")
         c.executemany("INSERT INTO cand(id) VALUES(?)", ((i,) for i in ids))
+        wsql = ("WHERE " + " AND ".join(where)) if where else ""
+        if sort == "name":      # 與結果同一種文件名次序：名稱在 Python 裡排，取前幾頁
+            key = self.coll.key
+            pairs = c.execute("SELECT f.id, f.name FROM cand JOIN files f ON f.id=cand.id %s" % wsql, args).fetchall()
+            pairs.sort(key=lambda r: key(r[1]), reverse=rev)
+            take = [r[0] for r in pairs[:limit * 3]]
+            if len(pairs) > len(take):
+                res["truncated"] = True
+            del pairs
+            byid = self._rows_by_id(c, cols, [], [], take)
+            return [byid[i] for i in take if i in byid]
         sql = "SELECT %s FROM cand JOIN files f ON f.id=cand.id %s ORDER BY %s LIMIT ? OFFSET ?" % (
-            cols, ("WHERE " + " AND ".join(where)) if where else "", self.NAME_ORDER.get(sort, "length(f.name)"))
+            cols, wsql, self._order_sql(sort, rev))
         # 正則覆核（精確／簡繁模式）可能淘汰一部分，故多取幾頁；調用方只需前 limit 個
         out, off, batch = [], 0, max(limit * 2, 400)
         while len(out) < limit * 3:

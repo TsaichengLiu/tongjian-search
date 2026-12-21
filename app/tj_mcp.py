@@ -75,7 +75,9 @@ TOOLS = [
          "extensions": {"type": "array", "items": {"type": "string"}, "description": "只看這些擴展名，如 [\"pdf\", \"caj\"]"},
          "tag": {"type": "string", "description": "只看帶這個標籤的文件"},
          "starred": {"type": "boolean", "description": "只看收藏的文件"},
-         "sort": {"type": "string", "enum": ["relevance", "hits", "mtime", "name", "size"], "default": "relevance"},
+         "sort": {"type": "string", "enum": ["relevance", "hits", "mtime", "name", "size"], "default": "relevance",
+                  "description": "排序：相關度（幾個詞挨得近的在前）、命中數（多的在前）、修改時間（新的在前）、文件名、大小（大的在前）"},
+         "reverse": {"type": "boolean", "description": "反向排序：命中少的、舊的、小的在前，文件名倒序（相關度不能反向）"},
          "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20,
                    "description": "最多返回多少個文件（默認 20）"}},
          "required": ["query"]},
@@ -307,6 +309,8 @@ class Service(object):
         # 多覆核一些再排序截取：返回的是最好的 limit 個，而不只是最先覆核到的
         p = {"q": q, "mode": mode, "scope": scope, "sort": a.get("sort") or "relevance",
              "limit": min(200, max(60, limit * 3)), "budget": 10}
+        if a.get("reverse"):
+            p["rev"] = "1"
         if a.get("regex"):
             p["re"] = "1"
         elif fz:
@@ -362,9 +366,9 @@ class Service(object):
                 head += "（未查完：可縮小範圍%s，或用 find_in_file 逐個文件查）" % ("、提高相似度" if fz and not a.get("regex") else "")
         else:
             n_all = r.get("total", len(r["items"]))
-            head = "列出文件（%s，按%s）：共 %d 項" % ("，".join(filt), {
+            head = "列出文件（%s，按%s%s）：共 %d 項" % ("，".join(filt), {
                 "relevance": "修改時間", "mtime": "修改時間", "hits": "修改時間", "name": "文件名", "size": "大小"}.get(
-                p["sort"], "修改時間"), n_all)
+                p["sort"], "修改時間"), "，反向" if a.get("reverse") and p["sort"] in ("mtime", "name", "size") else "", n_all)
             if len(items) < n_all:
                 head += "，列出前 %d 項" % len(items)
         if fz and not r.get("fuzzy_terms"):

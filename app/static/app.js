@@ -47,7 +47,7 @@ const TEXT_EXTS = new Set(['txt', 'text', 'md', 'markdown', 'csv', 'tsv', 'json'
 const S = {
   token: window.TJ.token, native: window.TJ.native,
   roots: [], tags: [], stats: {}, status: {}, settings: {}, meta: {}, tools: {},
-  q: '', mode: 'full', scope: 'name', sort: 'relevance', limit: 200, projects: [],
+  q: '', mode: 'full', scope: 'name', sort: 'relevance', sortRev: false, limit: 200, projects: [],
   fuzzy: false, fzSim: '0.7', regex: false, synTab: 'basic', find: { open: false, q: '', res: null, busy: false, fz: false, re: false, sim: '0.7' },
   filter: { root: null, dir: null, kind: null, tag: null, starred: false, only: null, kinds: [], exts: [] },
   openDups: new Set(), searches: { history: [], saved: [] }, dupView: false, dupData: null, dupKeep: {}, dupCount: null,
@@ -583,6 +583,7 @@ async function runSearch(opt = {}) {
   if (S.dupView) return loadDups();
   const seq = ++searchSeq;
   const p = new URLSearchParams({ q: S.q, mode: S.mode, scope: S.scope, sort: S.sort, limit: S.limit, gen: seq });
+  if (S.sortRev && S.sort !== 'relevance') p.set('rev', 1);
   if (S.regex) p.set('re', 1);
   else if (S.fuzzy) { p.set('fuzzy', 1); p.set('sim', S.fzSim); }
   filterParams(p);
@@ -3102,7 +3103,35 @@ function setMode(m) {
 }
 $('#mode').addEventListener('click', e => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
 $('#scope').onchange = e => { S.scope = e.target.value; api('settings', { scope: S.scope }).catch(() => {}); runSearch(); };
-$('#sort').onchange = e => { S.sort = e.target.value; api('settings', { sort: S.sort }).catch(() => {}); runSearch(); };
+// 排序方向：換排序方式時回到默認方向（新的、大的、多的在前，文件名順序）
+const SORT_DIR = {
+  hits: [['多→少', '命中多的在前'], ['少→多', '命中少的在前']],
+  mtime: [['新→舊', '從新到舊'], ['舊→新', '從舊到新']],
+  name: [['A→Z', '順序（數字按數值，漢字按拼音等）'], ['Z→A', '倒序']],
+  size: [['大→小', '從大到小'], ['小→大', '從小到大']],
+};
+function renderSortDir() {
+  const d = SORT_DIR[S.sort], b = $('#sortdir');
+  $('#sort-wrap').classList.toggle('rel', !d);
+  if (!d) return;
+  const [label, tip] = d[S.sortRev ? 1 : 0];
+  b.textContent = label;
+  b.title = '排序方向：' + tip + '。點擊反轉';
+  b.classList.toggle('rev', S.sortRev);
+}
+function setSortRev(v) {
+  if (v === S.sortRev) return;
+  S.sortRev = v;
+  api('settings', { sort_rev: v ? '1' : '0' }).catch(() => {});
+}
+$('#sort').onchange = e => {
+  S.sort = e.target.value;
+  api('settings', { sort: S.sort }).catch(() => {});
+  setSortRev(false);
+  renderSortDir();
+  runSearch();
+};
+$('#sortdir').onclick = () => { setSortRev(!S.sortRev); renderSortDir(); runSearch(); };
 
 // ===================================================================== 檢索語法速查
 // 不彈窗：工具欄 ? 下的面板，分「基本／篩選／正則」三欄；點例子即填入檢索框試一試，面板不關，可接著改。
@@ -3279,6 +3308,7 @@ function currentParams() {
   if (S.regex) p.regex = true;
   else if (S.fuzzy) p.fuzzy = S.fzSim;
   if (S.sort !== 'relevance') p.sort = S.sort;
+  if (S.sort !== 'relevance' && S.sortRev) p.rev = true;
   if (Object.keys(flt).length) p.filter = flt;
   return p;
 }
@@ -3343,6 +3373,8 @@ function applySearch(e) {
   if (p.scope && p.scope !== S.scope) { S.scope = p.scope; $('#scope').value = S.scope; api('settings', { scope: S.scope }).catch(() => {}); }
   const sort = p.sort || 'relevance';
   if (sort !== S.sort) { S.sort = sort; $('#sort').value = sort; api('settings', { sort }).catch(() => {}); }
+  setSortRev(!!p.rev && sort !== 'relevance');
+  renderSortDir();
   S.filter = Object.assign(DEFAULT_FILTER(), p.filter || {});
   S.limit = 200;
   renderSidebar();
@@ -3605,7 +3637,7 @@ async function resetSettings() {
   const exChanged = def.excludes !== undefined && (st.excludes || '') !== def.excludes;
   const r = await dialog({
     title: '恢復默認設置？',
-    desc: '匹配方式（異體）、模糊檢索（關）、正則（關）、本文件內查找的模糊（關）、檢索範圍（僅文件名）、排序、名稱排序規則（跟隨系統）、跨標點匹配（關）、實時監聽（開）、' +
+    desc: '匹配方式（異體）、模糊檢索（關）、正則（關）、本文件內查找的模糊（關）、檢索範圍（僅文件名）、排序及方向、名稱排序規則（跟隨系統）、跨標點匹配（關）、實時監聽（開）、' +
       '跳過代碼項目（開）、代碼與配置文件只收文件名，以及欄寬和閱讀字號，都恢復為默認。<br>' +
       '<b>資料庫、收藏、標籤、備註和索引都不受影響。</b>',
     body: (groups ? `<div class="field"><label class="switch"><input type="checkbox" id="rs-var">同時清空自定義異體字（${groups} 組）</label></div>` : '') +
@@ -3621,6 +3653,7 @@ async function resetSettings() {
     S.mode = s2.settings.mode || 'full';
     S.scope = s2.settings.scope || 'name';
     S.sort = s2.settings.sort || 'relevance';
+    S.sortRev = s2.settings.sort_rev === '1';
     S.fuzzy = s2.settings.fuzzy === '1';
     S.regex = s2.settings.regex === '1';
     S.fzSim = s2.settings.fuzzy_sim || '0.7';
@@ -3635,6 +3668,7 @@ async function resetSettings() {
     $$('#mode button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
     $('#scope').value = S.scope;
     $('#sort').value = S.sort;
+    renderSortDir();
     renderAll();
     runSearch({ reloadPreview: true });
     setTimeout(poll, 300);
@@ -3925,6 +3959,7 @@ async function init() {
     S.scope = st.settings.scope || 'name';
     S.projects = st.projects || [];
     S.sort = st.settings.sort || 'relevance';
+    S.sortRev = st.settings.sort_rev === '1';
     S.fuzzy = st.settings.fuzzy === '1';
     S.regex = st.settings.regex === '1' && !S.fuzzy;
     S.fzSim = ['0.9', '0.8', '0.7', '0.6', '0.5'].includes(st.settings.fuzzy_sim) ? st.settings.fuzzy_sim : '0.7';
@@ -3937,6 +3972,7 @@ async function init() {
   $$('#mode button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode));
   $('#scope').value = S.scope;
   $('#sort').value = S.sort;
+  renderSortDir();
   renderFuzzy();
   if (S.native) document.body.classList.add('native');
   renderAll();

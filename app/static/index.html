@@ -53,14 +53,17 @@
           <option value="content">僅全文</option>
         </select>
       </div>
-      <div class="select-wrap" title="排序">
-        <select id="sort">
-          <option value="relevance">按相關度</option>
-          <option value="hits">按命中數</option>
-          <option value="mtime">按修改時間</option>
-          <option value="name">按文件名</option>
-          <option value="size">按大小</option>
-        </select>
+      <div class="sort-wrap" id="sort-wrap">
+        <div class="select-wrap" title="排序">
+          <select id="sort">
+            <option value="relevance">按相關度</option>
+            <option value="hits">按命中數</option>
+            <option value="mtime">按修改時間</option>
+            <option value="name">按文件名</option>
+            <option value="size">按大小</option>
+          </select>
+        </div>
+        <button class="sortdir" id="sortdir" type="button"></button>
       </div>
       <div class="help-wrap">
         <button class="icon-btn" id="help-btn" title="檢索語法：通配符、篩選詞、正則（點例子即可試）">

@@ -423,7 +423,8 @@ class Handler(BaseHTTPRequestHandler):
 
 SETTING_KEYS = ("custom_variants", "excludes", "cross_punct", "rescan_minutes", "watch", "skip_projects",
                 "code_fulltext", "mode", "scope", "sidebar_w", "list_w", "sort", "collation", "folder_view",
-                "fuzzy", "fuzzy_sim", "reader_size", "find_fuzzy", "find_sim", "history_on", "merge_dups", "regex")
+                "fuzzy", "fuzzy_sim", "reader_size", "find_fuzzy", "find_sim", "history_on", "merge_dups", "regex",
+                "sort_rev")
 
 
 class Server(ThreadingHTTPServer):
